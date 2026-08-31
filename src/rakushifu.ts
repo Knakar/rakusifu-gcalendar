@@ -1,6 +1,12 @@
 import { CookieJar } from "tough-cookie"
 import setCookie from "set-cookie-parser"
 
+type RakushifuSettings = {
+  employeeCode: string
+  password: string
+  enterpriseCode: string
+}
+
 class GasSession {
   private cookieJar: CookieJar
 
@@ -37,4 +43,41 @@ class GasSession {
       this.cookieJar.setCookieSync(`${cookie.name}=${cookie.value}`, url)
     })
   }
+}
+
+export function getSchedules() {
+  const session = new GasSession()
+  const rakushifuSettings = loadSettings()
+
+  const login = session.fetch("https://api.accounts.rakushifu.com/sign_in_with_employee_code/browser", {
+    method: "post",
+    payload: {
+      employee_code: rakushifuSettings.employeeCode,
+      password: rakushifuSettings.password,
+      enterprise_code: rakushifuSettings.enterpriseCode,
+    },
+  })
+
+  if (login.getResponseCode() !== 200) {
+    throw new Error("サインイン失敗")
+  }
+
+  const schedulesResponse = session.fetch(`https://${rakushifuSettings.enterpriseCode}.enterprise.rakushifu.com/ajax/staff/v2/schedules/confirmed/me`, {
+    method: "get",
+    payload: {
+      start_date: new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split("T")[0], // 今月の初め
+      end_date: new Date(new Date().getFullYear(), new Date().getMonth() + 2, 0).toISOString().split("T")[0], //翌月の終わり
+    }
+  })
+
+  if (schedulesResponse.getResponseCode() !== 200) {
+    throw new Error("スケジュール取得失敗")
+  }
+
+  return JSON.parse(schedulesResponse.getContentText())
+}
+
+function loadSettings(): RakushifuSettings {
+  const content = HtmlService.createHtmlOutputFromFile("settings").getContent()
+  return JSON.parse(content).rakushifu as RakushifuSettings
 }
