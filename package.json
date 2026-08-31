@@ -1,0 +1,16 @@
+{
+  "name": "rakusifu-gcalendar",
+  "version": "1.0.0",
+  "description": "",
+  "license": "ISC",
+  "author": "",
+  "type": "module",
+  "main": "main.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "dependencies": {
+    "set-cookie-parser": "^3.1.2",
+    "tough-cookie": "^6.0.2"
+  }
+}
