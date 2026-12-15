@@ -7,10 +7,18 @@
   "type": "module",
   "main": "main.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "typecheck": "tsc --noEmit --rootDir .",
+    "build": "node esbuild.js"
   },
   "dependencies": {
     "set-cookie-parser": "^3.1.2",
     "tough-cookie": "^6.0.2"
+  },
+  "devDependencies": {
+    "@types/google-apps-script": "^2.0.19",
+    "@types/set-cookie-parser": "^2.4.10",
+    "esbuild": "^0.28.2",
+    "esbuild-gas-plugin": "^0.10.0",
+    "typescript": "^7.0.2"
   }
 }

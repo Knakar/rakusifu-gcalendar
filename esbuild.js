@@ -1,5 +1,5 @@
 import esbuild from "esbuild";
-import { GasPlugin } from "esbuild-google-apps-script";
+import { GasPlugin } from "esbuild-gas-plugin";
 
 esbuild.build({
   entryPoints: ["src/index.ts"],
@@ -7,7 +7,7 @@ esbuild.build({
   minify: true,
   outfile: "dist/main.js",
   platform: "node",
-  plugins: [GasPlugin()],
+  plugins: [GasPlugin],
   globalName: "__gas",
   footer: {
     js: "function App(){return __gas.main()};"
