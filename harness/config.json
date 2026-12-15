@@ -15,18 +15,18 @@
       "after": ["typecheck", "test"]
     },
     "implement": {
-      "read": ["docs/tasks/{task}/design.md", "src/", "tests/", "esbuild.js", "package.json", "tsconfig.json"],
+      "read": ["docs/tasks/{task}/design.md", "src/", "tests/", "esbuild.js", "settings.example.html", "package.json", "tsconfig.json"],
       "write": ["src/"],
       "via": ["codex:gpt-6.2-sol", "claude:sonnet", "agy:gemini-4-neon-high"],
       "after": ["check"]
     },
     "docs": {
-      "read": ["docs/", "!docs/tasks/", "docs/tasks/{task}/", "README.md", "src/", "package.json"],
+      "read": ["docs/", "!docs/tasks/", "docs/tasks/{task}/", "README.md", "src/", "settings.example.html", "package.json"],
       "write": ["docs/", "!docs/tasks/", "README.md"],
       "via": ["agy:gemini-4-neon-high", "claude:sonnet"]
     },
     "review": {
-      "read": ["docs/", "!docs/tasks/", "docs/tasks/{task}/", "README.md", "src/", "tests/", "esbuild.js", "package.json", "tsconfig.json"],
+      "read": ["docs/", "!docs/tasks/", "docs/tasks/{task}/", "README.md", "src/", "tests/", "esbuild.js", "settings.example.html", "package.json", "tsconfig.json"],
       "write": [],
       "via": ["claude:opus", "agy:gemini-4-neon-high", "codex:gpt-6.3-astra"],
       "notSameCliAs": "implement"
