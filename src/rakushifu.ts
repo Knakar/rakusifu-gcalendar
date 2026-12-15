@@ -8,6 +8,10 @@ type RakushifuSettings = {
   enterpriseCode: string
 }
 
+type CompanyResponse = {
+  genres: { id: number; name: string }[]
+}
+
 type ResponseHeaders = Record<string, string | string[] | undefined>
 
 type Cookie = {
@@ -129,6 +133,16 @@ export function getSchedules(): DailySchedule[] {
   }
   session.saveCookies(authHeaders, enterpriseHost)
 
+  const companyResponse = session.fetch(enterpriseHost, "/typed/v1/ajax/common/root/company", "", {
+    method: "get",
+    headers: { Accept: accept },
+  })
+  if (companyResponse.getResponseCode() !== 200) {
+    throw new Error("企業情報取得失敗")
+  }
+  const company = JSON.parse(companyResponse.getContentText()) as CompanyResponse
+  const genres = new Map(company.genres.map(({ id, name }) => [id, name]))
+
   // Tokyo is UTC+09:00. Use UTC getters on the shifted time to avoid the runtime time zone.
   const tokyoNow = new Date(Date.now() + 9 * 60 * 60 * 1000)
   const year = tokyoNow.getUTCFullYear()
@@ -146,5 +160,5 @@ export function getSchedules(): DailySchedule[] {
     throw new Error("スケジュール取得失敗")
   }
 
-  return parseSchedules(JSON.parse(schedulesResponse.getContentText()) as ApiResponse)
+  return parseSchedules(JSON.parse(schedulesResponse.getContentText()) as ApiResponse, genres)
 }

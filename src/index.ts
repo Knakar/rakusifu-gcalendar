@@ -6,6 +6,8 @@ export type DailySchedule = {
 }
 
 export type WorkSchedule = {
+  id: number
+  position: string | null
   startTime: Time
   endTime: Time
   restTimes: RestTime[]
