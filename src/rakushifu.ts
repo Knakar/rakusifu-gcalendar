@@ -87,11 +87,15 @@ export function getSchedules(): DailySchedule[] {
     throw new Error("サインイン失敗")
   }
 
+  const now = new Date()
+  const year = now.getFullYear()
+  const month = now.getMonth()
+
   const schedulesResponse = session.fetch(`https://${rakushifuSettings.enterpriseCode}.enterprise.rakushifu.com/ajax/staff/v2/schedules/confirmed/me`, {
     method: "get",
     payload: {
-      start_date: new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split("T")[0], // 今月の初め
-      end_date: new Date(new Date().getFullYear(), new Date().getMonth() + 2, 0).toISOString().split("T")[0], //翌月の終わり
+      start_date: formatLocalDate(new Date(year, month, 1)),
+      end_date: formatLocalDate(new Date(year, month + 2, 0)),
     }
   })
 
@@ -102,6 +106,12 @@ export function getSchedules(): DailySchedule[] {
   return parseSchedules(JSON.parse(schedulesResponse.getContentText()) as ApiResponse)
 }
 
+function formatLocalDate(date: Date): string {
+  const year = String(date.getFullYear()).padStart(4, "0")
+  const month = String(date.getMonth() + 1).padStart(2, "0")
+  const day = String(date.getDate()).padStart(2, "0")
+  return `${year}-${month}-${day}`
+}
 
 const parseSchedules = (
   data: ApiResponse
