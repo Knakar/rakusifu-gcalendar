@@ -1,0 +1,47 @@
+// dist/settings.html へコピーして利用します（dist/ は Git の対象外です）。
+// 文字列の外側では // 行コメント と /* ブロックコメント */ を記述できます。
+{
+  // らくしふのログイン情報（必須）
+  "rakushifu": {
+    "employeeCode": "<従業員コード>",
+    "password": "<パスワード>",
+    "enterpriseCode": "<企業コード>"
+  },
+
+  // Google カレンダー同期の設定（省略可。省略した項目は既定値が使われます）
+  "calendar": {
+    // 登録先カレンダー ID（"primary" または省略でデフォルトカレンダーを使用）
+    "calendarId": "primary",
+
+    // 予定の基本タイトル（既定: "シフト"）
+    "title": "シフト",
+
+    // タイトルにポジション名を含めるか（既定: true）
+    "includePositionInTitle": true,
+
+    // 既定の予定色（既定: null＝色指定なし）
+    // Google カレンダーの色名（PALE_BLUE / PALE_GREEN / MAUVE / PALE_RED / YELLOW / ORANGE / CYAN / GRAY / BLUE / GREEN / RED）、
+    // "1"〜"11"、または 6 桁 HEX（例: "#5484ed"。最も近い公式 11 色へ自動変換）を指定できます。
+    "color": null,
+
+    // ポジション別の色上書き（省略可。color と同じ書式で指定できます）
+    "positionColors": {
+      "RS": "ORANGE",
+      "フロア": "CYAN",
+      "キッチン": "GREEN"
+    },
+
+    // 通知設定（既定: null＝カレンダーの既定通知を使用、[]＝通知なし）
+    // method は "popup" または "email"、minutes は 0 以上の整数（何分前か）
+    "reminders": [
+      { "method": "popup", "minutes": 60 }
+    ],
+
+    // 説明欄の末尾にこのアプリから登録した旨を表示するか（既定: true）
+    // false にすると説明欄には表示せず、非表示タグのみで管理します（非表示タグは常に付与されます）
+    "showManagedLabel": true,
+
+    // showManagedLabel が true のときに説明欄末尾へ記載する文言
+    "managedLabel": "らくしふから自動登録 (rakusifu-gcalendar)"
+  }
+}

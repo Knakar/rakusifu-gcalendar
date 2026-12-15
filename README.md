@@ -1,27 +1,133 @@
 # rakusifu-gcalendar
 
-らくしふの確定シフトを取得し、Googleカレンダーへ登録するGoogle Apps Scriptです。現在はシフトの取得と変換までを実装しており、カレンダーへの登録は未実装です。
+らくしふの確定シフトを取得し、Google カレンダーへ同期する Google Apps Script です。東京時間基準で当月 1 日から翌月末日までの確定シフトを取得し、新規登録・差分更新・今日以降の削除同期を行います。
 
 ## セットアップ
 
-Node.js 22.12以降の22系が必要です。
+Node.js 22.12 以降の 22 系が必要です。
 
 ```bash
 npm ci
 npm run check
 ```
 
-らくしふのログイン情報は `dist/settings.html` に次の形で書きます。`dist/` はGitの対象外です。
+### 設定ファイルの作成
 
-```json
+リポジトリルートのコメント付きテンプレート `settings.example.html` を `dist/settings.html` にコピーし、認証情報とカレンダー設定を記入します。`dist/` は Git の対象外です。
+
+`dist/settings.html` は JSON 形式ですが、文字列（`"..."`）の外側に `//` 行コメントや `/* ... */` ブロックコメントを記述できます（末尾の余分なカンマは使えません）。コメントのない通常の JSON もそのまま読み込めます。
+
+```jsonc
 {
+  // らくしふのログイン情報（必須）
   "rakushifu": {
     "employeeCode": "<従業員コード>",
     "password": "<パスワード>",
     "enterpriseCode": "<企業コード>"
+  },
+
+  /*
+   * Google カレンダー同期の設定（省略可）
+   * 省略した項目には既定値が使われます
+   */
+  "calendar": {
+    // 同期先カレンダーID（"primary" または省略でデフォルトカレンダー）
+    "calendarId": "primary",
+
+    // 予定のタイトル
+    "title": "シフト",
+
+    // true かつポジションがある場合、タイトルを「シフト (ポジション)」にする
+    "includePositionInTitle": true,
+
+    // 予定の基本色（null で指定なし。色名・"1"〜"11"・6桁HEXに対応）
+    "color": "BLUE",
+
+    // ポジションごとの色上書き（一致するポジションは color より優先）
+    "positionColors": {
+      "キッチン": "#51B749",
+      "ホール": "ORANGE"
+    },
+
+    // 通知設定（null でカレンダー既定、[] で通知なし、配列で個別指定）
+    "reminders": [
+      { "method": "popup", "minutes": 60 },
+      { "method": "email", "minutes": 1440 }
+    ],
+
+    // true のとき説明欄の末尾に managedLabel を記載する（false でも非表示タグは付与）
+    "showManagedLabel": true,
+
+    // 説明欄の末尾に記載する文言
+    "managedLabel": "らくしふから自動登録 (rakusifu-gcalendar)"
   }
 }
 ```
+
+#### 設定項目
+
+`rakushifu` は必須です。`calendar` とその各項目は省略でき、省略時は既定値が使われます。
+
+| 項目 | 必須 | 既定値 | 説明 |
+|---|---|---|---|
+| `rakushifu.employeeCode` | 必須 | — | らくしふの従業員コード |
+| `rakushifu.password` | 必須 | — | らくしふのパスワード |
+| `rakushifu.enterpriseCode` | 必須 | — | らくしふの企業コード（`<企業コード>.enterprise.rakushifu.com` のサブドメイン） |
+| `calendar.calendarId` | 任意 | `"primary"` | 同期先のカレンダー ID。`"primary"` または省略でデフォルトカレンダーを使う。指定した ID のカレンダーが見つからない場合はエラーになる |
+| `calendar.title` | 任意 | `"シフト"` | カレンダーに登録する予定タイトルの基本文字列 |
+| `calendar.includePositionInTitle` | 任意 | `true` | `true` かつシフトにポジションがある場合、タイトルを `<title> (<ポジション>)` にする。`false` またはポジションがない場合は `title` のみ |
+| `calendar.color` | 任意 | `null` | 予定の基本色。`null` で色指定なし（新規作成時はカレンダー既定色、既存予定の更新時は既存色を維持） |
+| `calendar.positionColors` | 任意 | `{}` | ポジション名ごとの色上書きマップ（キーはポジション名と完全一致）。一致した場合は `color` より優先する |
+| `calendar.reminders` | 任意 | `null` | 通知設定。`null` でカレンダー既定を維持（更新時は既定へ戻す）、`[]` で通知なし、`method`（`"popup"` または `"email"`）と `minutes`（0 以上の整数）のオブジェクト配列で個別指定 |
+| `calendar.showManagedLabel` | 任意 | `true` | `true` のとき説明欄末尾に `managedLabel` を追加する。`false` のときは非表示タグのみで管理する |
+| `calendar.managedLabel` | 任意 | `"らくしふから自動登録 (rakusifu-gcalendar)"` | `showManagedLabel` が `true` のときに説明欄末尾へ記載する文言 |
+
+`color` と `positionColors` の値には Google カレンダーの `CalendarApp.EventColor` の色名（大文字・小文字を区別しない）、ID 文字列（`"1"` 〜 `"11"`）、または 6 桁 HEX（`#RRGGBB` / `RRGGBB`）を指定できます。HEX を指定した場合は、次の 11 色のうち RGB が最も近い色へ自動変換されます。指定形式が不正な場合はエラーになります。
+
+| ID | 色名 | 基準 RGB |
+|---|---|---|
+| `"1"` | `PALE_BLUE` | `#A4BDFC` |
+| `"2"` | `PALE_GREEN` | `#7AE7BF` |
+| `"3"` | `MAUVE` | `#DBADFF` |
+| `"4"` | `PALE_RED` | `#FF887C` |
+| `"5"` | `YELLOW` | `#FBD75B` |
+| `"6"` | `ORANGE` | `#FFB878` |
+| `"7"` | `CYAN` | `#46D6DB` |
+| `"8"` | `GRAY` | `#E1E1E1` |
+| `"9"` | `BLUE` | `#5484ED` |
+| `"10"` | `GREEN` | `#51B749` |
+| `"11"` | `RED` | `#DC2127` |
+
+## 同期の仕様
+
+- 取得期間と対象シフト: 実行時点の東京時間で当月 1 日から翌月末日までの確定シフトを取得します。休み（`off`）や削除済みのシフトは対象外です。`25:30` のような 24 時以降の終了時刻も翌日の時刻として登録します。
+- 予定の内容と識別タグ: 説明欄にはポジション（ある場合）と休憩時間（`HH:MM-HH:MM` 形式、休憩がない場合は `休憩なし`）を記載し、`showManagedLabel` が `true` のときは末尾に `managedLabel` を添えます。このスクリプトが作成・更新した予定には、識別用の非表示タグ（`managedBy: "rakusifu-gcalendar"`、`shiftId`、`shiftDate`、`fingerprint`）を常に付与します。
+- 既存予定との重複許可: `managedBy` タグが `"rakusifu-gcalendar"` ではない予定（手動登録や別ツールで作成した予定）には一切触れず、時間帯が重なっていてもそのまま残した上でシフト予定を登録します。
+- 差分更新: 取得した確定シフトを同じ `shiftId` タグのアプリ管理予定と突き合わせます。未登録なら新規作成し、内容（日付・時刻・タイトル・説明欄・色・通知）に変更がなければ何もしません。変更がある場合は予定を作り直さず、既存予定を更新します。
+- 今日以降の削除同期: アプリ管理予定のうち今回の確定シフトに含まれない `shiftId` の予定は、タグの `shiftDate` が**東京時間の今日以降かつ翌月末日以下**の範囲にあるものだけを削除します。実行日より前の過去シフトや取得範囲外の予定は削除しません。前月末からの日またぎシフトが当月 1 日にまたがっていても、`shiftDate` タグの日付で判定するため誤って削除しません。
+- 排他制御とエラー時の保護: 実行時は `LockService.getScriptLock()` でロックを取得し、終了時に必ず解放します。ロック取得に失敗した場合や、設定エラー・らくしふからの取得失敗が起きた場合は、Google カレンダーを一切変更せず終了します。
+
+## Google Apps Script への配置と日次トリガーの設定
+
+### ファイルの配置と初回承認
+
+1. `npm run build` を実行して `dist/main.js` を生成します。
+2. `dist/main.js` と、編集した `dist/settings.html` を自分の Google Apps Script プロジェクト（スクリプト ID: `<スクリプトID>`）に配置します。HTML ファイル名は `settings.html` のままにします。
+3. Apps Script エディタの上部メニューで実行する関数に `App` を選び、「実行」をクリックして外部リクエストおよび Google カレンダーへのアクセス権限を承認します。
+
+### 毎日 1 回の時間主導型トリガーの設定
+
+1. Apps Script エディタの左メニューから「トリガー」（時計アイコン）を開きます。
+2. 右下の「トリガーを追加」をクリックします。
+3. 次の内容を設定して「保存」をクリックします。
+   - 実行する関数を選択: `App`
+   - 実行するデプロイを選択: `Head`
+   - イベントのソースを選択: `時間主導型`
+   - 時間ベースのトリガーのタイプを選択: `日付ベースのタイマー`
+   - 時刻を選択: 毎日実行したい時間帯（例: `午前 6 時～ 7 時`）
+   - エラー通知設定: 任意（例: `毎日通知を受け取る`）
+
+差分更新で動作するため、同じ日に手動で `App` を再実行しても重複登録は起きません。
 
 ## コマンド
 
