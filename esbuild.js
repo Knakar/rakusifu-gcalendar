@@ -1,12 +1,13 @@
 import esbuild from "esbuild";
 import { GasPlugin } from "esbuild-gas-plugin";
 
-esbuild.build({
+await esbuild.build({
   entryPoints: ["src/index.ts"],
   bundle: true,
   minify: true,
   outfile: "dist/main.js",
-  platform: "node",
+  platform: "browser",
+  format: "iife",
   plugins: [GasPlugin],
   globalName: "__gas",
   footer: {

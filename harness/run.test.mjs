@@ -14,7 +14,7 @@ const write = (path, text) => {
 const read = path => readFileSync(join(root, path), "utf8")
 /** A stand-in for a role CLI: runs `script` in the workspace. */
 const fakeCli = (name, script) => {
-  writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`)
+  writeFileSync(join(bin, name), `#!/bin/sh\ncat >/dev/null\n${script}\n`)
   chmodSync(join(bin, name), 0o755)
 }
 
