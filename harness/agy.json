@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "command(ls)", "command(cat)", "command(head)", "command(tail)", "command(sed -n)", "command(grep)", "command(rg)",
+      "command(find)", "command(wc)", "command(diff)",
+      "command(npm test)", "command(npm run typecheck)",
+      "command(python3 yomiyasu/scripts/yomiyasu_lint.py)", "command(python3 yomiyasu/scripts/yomiyasu_check.py)"
+    ],
+    "deny": ["command(git)", "command(rm)", "command(curl)", "command(wget)"]
+  }
+}

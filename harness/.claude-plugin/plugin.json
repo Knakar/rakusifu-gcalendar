@@ -1,0 +1,7 @@
+{
+  "name": "rakusifu-harness",
+  "version": "0.1.0",
+  "description": "Design, test, implement, and review with separate models that each see only the files they need",
+  "author": { "name": "Knakar" },
+  "skills": "./skills/"
+}
