@@ -1,18 +1,24 @@
 import { spawnSync } from "node:child_process"
 import {
   existsSync,
+  mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
-import { resolve } from "node:path"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import vm from "node:vm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 const root = resolve(import.meta.dirname, "..")
 const srcDir = resolve(root, "src")
 const outFile = resolve(root, "dist/main.js")
+const settingsOutFile = resolve(root, "dist/settings.html")
+const settingsExampleFile = resolve(root, "settings.example.html")
 
 const EVENT_COLOR = {
   PALE_BLUE: "1",
@@ -30,11 +36,13 @@ const EVENT_COLOR = {
 
 describe("dist/main.js bundle", () => {
   let existed = false
+  let settingsExisted = false
   let previous
   let builtCode = ""
 
   beforeAll(() => {
     existed = existsSync(outFile)
+    settingsExisted = existsSync(settingsOutFile)
     previous = existed ? readFileSync(outFile) : undefined
     const result = spawnSync(process.execPath, ["esbuild.js"], {
       cwd: root,
@@ -49,6 +57,9 @@ describe("dist/main.js bundle", () => {
       writeFileSync(outFile, previous)
     } else {
       rmSync(outFile, { force: true })
+    }
+    if (!settingsExisted) {
+      rmSync(settingsOutFile, { force: true })
     }
   })
 
@@ -348,5 +359,38 @@ describe("dist/main.js bundle", () => {
     expect(createdEvents[1].tags.get("shiftId")).toBe("9002")
     expect(createdEvents[1].tags.get("shiftDate")).toBe(shiftDate2)
     expect(createdEvents[1].tags.get("fingerprint")).toBeTruthy()
+  })
+
+  it("dist/settings.html が未作成のとき settings.example.html から生成し、既存ファイルは上書きしない", () => {
+    const workDir = mkdtempSync(join(tmpdir(), "rakusifu-build-"))
+    try {
+      symlinkSync(srcDir, join(workDir, "src"))
+      symlinkSync(settingsExampleFile, join(workDir, "settings.example.html"))
+
+      const first = spawnSync(process.execPath, [resolve(root, "esbuild.js")], {
+        cwd: workDir,
+        encoding: "utf8",
+      })
+      expect(first.status, first.stderr).toBe(0)
+
+      const generatedSettings = join(workDir, "dist/settings.html")
+      expect(existsSync(generatedSettings)).toBe(true)
+      expect(readFileSync(generatedSettings, "utf8")).toBe(
+        readFileSync(settingsExampleFile, "utf8"),
+      )
+
+      const customContent = '{"rakushifu":{"employeeCode":"dummy"}}'
+      mkdirSync(join(workDir, "dist"), { recursive: true })
+      writeFileSync(generatedSettings, customContent)
+
+      const second = spawnSync(process.execPath, [resolve(root, "esbuild.js")], {
+        cwd: workDir,
+        encoding: "utf8",
+      })
+      expect(second.status, second.stderr).toBe(0)
+      expect(readFileSync(generatedSettings, "utf8")).toBe(customContent)
+    } finally {
+      rmSync(workDir, { recursive: true, force: true })
+    }
   })
 })
