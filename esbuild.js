@@ -9,6 +9,7 @@ await esbuild.build({
   outfile: "dist/main.js",
   platform: "browser",
   format: "iife",
+  target: "es2019",
   plugins: [GasPlugin],
   globalName: "__gas",
   footer: {

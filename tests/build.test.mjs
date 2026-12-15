@@ -107,6 +107,13 @@ describe("dist/main.js bundle", () => {
     expect(builtCode).not.toMatch(forbiddenRuntimePattern)
   })
 
+  it("dist/main.js が GAS V8 (ES2019) で解析・実行できない構文や API（クラスフィールド・?.・??・Object.hasOwn）を含まない", () => {
+    expect(builtCode).not.toMatch(/\bclass\b[^{]*\{\s*[A-Za-z_$#][\w$]*\s*=/)
+    expect(builtCode).not.toMatch(/\?\./)
+    expect(builtCode).not.toMatch(/\?\?/)
+    expect(builtCode).not.toMatch(/\bObject\.hasOwn\b/)
+  })
+
   it("Q02: 標準組み込みと4サービスだけの VM で dist/main.js を評価し App() がコメント付き設定の読み込み・4通信・タグ付き予定作成・ロック解放を行う", () => {
     const tokyoNow = new Date(Date.now() + 9 * 60 * 60 * 1000)
     const year = tokyoNow.getUTCFullYear()

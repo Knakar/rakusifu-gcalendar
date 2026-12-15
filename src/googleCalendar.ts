@@ -40,7 +40,7 @@ export function syncGoogleCalendar(days: DailySchedule[], settings: CalendarSett
       descriptionLines.push(rests.length ? `休憩: ${rests.join(", ")}` : "休憩なし")
       if (settings.showManagedLabel) descriptionLines.push(settings.managedLabel)
       const description = descriptionLines.join("\n")
-      const color = position !== null && Object.hasOwn(positionColors, position)
+      const color = position !== null && Object.prototype.hasOwnProperty.call(positionColors, position)
         ? positionColors[position] ?? settings.color
         : settings.color
       const fingerprint = JSON.stringify([
