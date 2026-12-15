@@ -35,3 +35,7 @@ coverage/
 # Google Apps Script specific
 .clasp.json
 !dist/appscript.json
+
+# Agent harness records
+.harness/
+.yomiyasu/
