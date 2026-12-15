@@ -8,7 +8,10 @@ type ApiRestTime = {
 }
 
 type ApiSchedule = ApiRestTime & {
+  id: number
   date: string
+  attending_genre_id?: number | null | undefined
+  belonging_genre_id?: number | null | undefined
   rest_times: ApiRestTime[] | null
   off?: boolean
   deleted_at?: string | null | undefined
@@ -25,15 +28,19 @@ function parseTimeRange(time: ApiRestTime) {
   }
 }
 
-export function parseSchedules(data: ApiResponse): DailySchedule[] {
+export function parseSchedules(data: ApiResponse, genres: ReadonlyMap<number, string>): DailySchedule[] {
   const dailySchedules = new Map<string, WorkSchedule[]>()
 
   for (const term of data.user_submit_terms) {
     for (const schedule of term.schedules) {
       if (schedule.off === true || schedule.deleted_at != null) continue
 
+      const genreId = schedule.attending_genre_id ?? schedule.belonging_genre_id
+      const position = genreId == null ? null : genres.get(genreId) || null
       const schedules = dailySchedules.get(schedule.date) ?? []
       schedules.push({
+        id: schedule.id,
+        position,
         ...parseTimeRange(schedule),
         restTimes: (schedule.rest_times ?? []).map(parseTimeRange),
       })
