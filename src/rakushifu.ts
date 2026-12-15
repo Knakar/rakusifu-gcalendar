@@ -1,163 +1,150 @@
-import { CookieJar } from "tough-cookie"
-import setCookie from "set-cookie-parser"
-
-import type { DailySchedule, WorkSchedule } from "./index"
+import type { DailySchedule } from "./index"
+import { parseSchedules } from "./parseSchedules"
+import type { ApiResponse } from "./parseSchedules"
 
 type RakushifuSettings = {
   employeeCode: string
   password: string
   enterpriseCode: string
 }
-type ApiRestTime = {
-  start_hour: number
-  start_minute: number
-  end_hour: number
-  end_minute: number
+
+type ResponseHeaders = Record<string, string | string[] | undefined>
+
+type Cookie = {
+  pair: string
+  domain: string
+  hostOnly: boolean
+  path: string
 }
 
-type ApiSchedule = {
-  date: string
-  start_hour: number
-  start_minute: number
-  end_hour: number
-  end_minute: number
-  rest_times: ApiRestTime[] | null
-}
+const accept = "application/json, text/plain, */*"
+const referer = "https://accounts.rakushifu.com/"
 
-type ApiSubmitTerm = {
-  schedules: ApiSchedule[]
-}
-
-type ApiResponse = {
-  user_submit_terms: ApiSubmitTerm[]
+function getHeader(headers: object, name: string) {
+  const key = Object.keys(headers).find(key => key.toLowerCase() === name)
+  return key === undefined ? undefined : (headers as ResponseHeaders)[key]
 }
 
 class GasSession {
-  private cookieJar: CookieJar
+  private cookies = new Map<string, Cookie>()
 
-  constructor() {
-    this.cookieJar = new CookieJar()
-  }
+  fetch(host: string, path: string, query: string, options: GoogleAppsScript.URL_Fetch.URLFetchRequestOptions) {
+    const cookieHost = host.toLowerCase()
+    const cookieHeader = Array.from(this.cookies.values())
+      .filter(cookie => {
+        const domainMatches = cookieHost === cookie.domain ||
+          (!cookie.hostOnly && cookieHost.endsWith(`.${cookie.domain}`))
+        const pathPrefix = cookie.path.endsWith("/") ? cookie.path : `${cookie.path}/`
+        return domainMatches && (path === cookie.path || path.startsWith(pathPrefix))
+      })
+      .map(cookie => cookie.pair)
+      .join("; ")
 
-  fetch(url: string, options?: GoogleAppsScript.URL_Fetch.URLFetchRequestOptions): GoogleAppsScript.URL_Fetch.HTTPResponse {
-    const headers: GoogleAppsScript.URL_Fetch.URLFetchRequestOptions["headers"] = {
-      ...(options?.headers || {}),
-    }
-
-    const cookieHeader = this.cookieJar.getCookieStringSync(url)
-    if (cookieHeader) {
-      headers["Cookie"] = cookieHeader
-    }
-
-    headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3"
-
-    const response = UrlFetchApp.fetch(url, { ...options, headers })
-    const responseHeaders = response.getAllHeaders() as Record<string, string | string[] | undefined>
-    const setCookieHeaders = responseHeaders["Set-Cookie"] ?? responseHeaders["set-cookie"] ?? responseHeaders["Set-Cookies"]
-
-    if (setCookieHeaders) {
-      this.updateCookies(setCookieHeaders, url)
-    }
-
-    return response
-  }
-
-  private updateCookies(setCookieHeaders: string | string[], url: string) {
-    const cookies = setCookie.parse(setCookieHeaders) as Array<{ name: string; value: string }>
-    cookies.forEach((cookie) => {
-      this.cookieJar.setCookieSync(`${cookie.name}=${cookie.value}`, url)
+    return UrlFetchApp.fetch(`https://${host}${path}${query}`, {
+      ...options,
+      muteHttpExceptions: true,
+      followRedirects: false,
+      headers: {
+        ...options.headers,
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3",
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      },
     })
+  }
+
+  saveCookies(headers: object, host: string) {
+    const setCookie = getHeader(headers, "set-cookie")
+    for (const header of typeof setCookie === "string" ? [setCookie] : setCookie ?? []) {
+      const [pair = "", ...attributes] = header.split(";")
+      const separator = pair.indexOf("=")
+      if (separator < 1) continue
+
+      const name = pair.slice(0, separator).trim()
+      const value = pair.slice(separator + 1).trim()
+      let domain = host.toLowerCase()
+      let hostOnly = true
+      let path = "/"
+      for (const attribute of attributes) {
+        const [key, attributeValue] = attribute.trim().split("=", 2)
+        if (key?.toLowerCase() === "domain" && attributeValue) {
+          domain = attributeValue.trim().toLowerCase().replace(/^\./, "")
+          hostOnly = false
+        }
+        if (key?.toLowerCase() === "path" && attributeValue?.startsWith("/")) {
+          path = attributeValue
+        }
+      }
+      this.cookies.set(JSON.stringify([name, domain, path]), {
+        pair: `${name}=${value}`,
+        domain,
+        hostOnly,
+        path,
+      })
+    }
   }
 }
 
 export function getSchedules(): DailySchedule[] {
   const session = new GasSession()
-  const rakushifuSettings = loadSettings()
+  const content = HtmlService.createHtmlOutputFromFile("settings").getContent()
+  const { employeeCode, password, enterpriseCode } = JSON.parse(content).rakushifu as RakushifuSettings
 
-  const login = session.fetch("https://api.accounts.rakushifu.com/sign_in_with_employee_code/browser", {
+  const accountHost = "api.accounts.rakushifu.com"
+  const login = session.fetch(accountHost, "/sign_in_with_employee_code/browser", "", {
     method: "post",
-    payload: {
-      employee_code: rakushifuSettings.employeeCode,
-      password: rakushifuSettings.password,
-      enterprise_code: rakushifuSettings.enterpriseCode,
-    },
+    headers: { Accept: accept, Referer: referer },
+    contentType: "application/json",
+    payload: JSON.stringify({
+      employee_code: employeeCode,
+      password,
+      enterprise_code: enterpriseCode,
+    }),
   })
 
-  if (login.getResponseCode() !== 200) {
+  const loginStatus = login.getResponseCode()
+  if (loginStatus !== 201 && loginStatus !== 200) {
+    throw new Error("サインイン失敗")
+  }
+  session.saveCookies(login.getAllHeaders(), accountHost)
+
+  const enterpriseHost = `${enterpriseCode}.enterprise.rakushifu.com`
+  const auth = session.fetch(
+    enterpriseHost,
+    "/authenticated_users",
+    `?role=staff&enterprise_code=${encodeURIComponent(enterpriseCode)}`,
+    { method: "get", headers: { Referer: referer } },
+  )
+  if (auth.getResponseCode() !== 302) {
     throw new Error("サインイン失敗")
   }
 
-  const now = new Date()
-  const year = now.getFullYear()
-  const month = now.getMonth()
+  const authHeaders = auth.getAllHeaders()
+  const location = getHeader(authHeaders, "location")
+  if (typeof location !== "string" || !location.trim()) {
+    throw new Error("サインイン失敗")
+  }
+  const redirectPath = location.trim().replace(/^(?:https?:)?\/\/[^/?#]+/i, "").split(/[?#]/, 1)[0]
+  if (redirectPath === "/users/sign_in" || redirectPath === "/sign-in") {
+    throw new Error("サインイン失敗")
+  }
+  session.saveCookies(authHeaders, enterpriseHost)
 
-  const schedulesResponse = session.fetch(`https://${rakushifuSettings.enterpriseCode}.enterprise.rakushifu.com/ajax/staff/v2/schedules/confirmed/me`, {
-    method: "get",
-    payload: {
-      start_date: formatLocalDate(new Date(year, month, 1)),
-      end_date: formatLocalDate(new Date(year, month + 2, 0)),
-    }
-  })
+  // Tokyo is UTC+09:00. Use UTC getters on the shifted time to avoid the runtime time zone.
+  const tokyoNow = new Date(Date.now() + 9 * 60 * 60 * 1000)
+  const year = tokyoNow.getUTCFullYear()
+  const month = tokyoNow.getUTCMonth()
+  const startDate = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10)
+  const endDate = new Date(Date.UTC(year, month + 2, 0)).toISOString().slice(0, 10)
 
+  const schedulesResponse = session.fetch(
+    enterpriseHost,
+    "/ajax/staff/v2/schedules/confirmed/me",
+    `?start_date=${startDate}&end_date=${endDate}`,
+    { method: "get", headers: { Accept: accept } },
+  )
   if (schedulesResponse.getResponseCode() !== 200) {
     throw new Error("スケジュール取得失敗")
   }
 
   return parseSchedules(JSON.parse(schedulesResponse.getContentText()) as ApiResponse)
-}
-
-function formatLocalDate(date: Date): string {
-  const year = String(date.getFullYear()).padStart(4, "0")
-  const month = String(date.getMonth() + 1).padStart(2, "0")
-  const day = String(date.getDate()).padStart(2, "0")
-  return `${year}-${month}-${day}`
-}
-
-const parseSchedules = (
-  data: ApiResponse
-): DailySchedule[] => {
-  const dailySchedules = new Map<string, WorkSchedule[]>()
-
-  for (const term of data.user_submit_terms) {
-    for (const schedule of term.schedules) {
-      const workSchedule: WorkSchedule = {
-        startTime: {
-          hour: schedule.start_hour,
-          minute: schedule.start_minute,
-        },
-
-        endTime: {
-          hour: schedule.end_hour,
-          minute: schedule.end_minute,
-        },
-
-        restTimes: (schedule.rest_times ?? []).map(rest => ({
-          startTime: {
-            hour: rest.start_hour,
-            minute: rest.start_minute,
-          },
-          endTime: {
-            hour: rest.end_hour,
-            minute: rest.end_minute,
-          },
-        })),
-      }
-
-      const schedules = dailySchedules.get(schedule.date) ?? []
-      schedules.push(workSchedule)
-      dailySchedules.set(schedule.date, schedules)
-    }
-  }
-
-  return Array.from(
-    dailySchedules,
-    ([date, schedules]) => ({
-      date,
-      schedules,
-    })
-  )
-}
-function loadSettings(): RakushifuSettings {
-  const content = HtmlService.createHtmlOutputFromFile("settings").getContent()
-  return JSON.parse(content).rakushifu as RakushifuSettings
 }

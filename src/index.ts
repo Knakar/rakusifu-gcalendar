@@ -1,3 +1,5 @@
+import { getSchedules } from "./rakushifu"
+
 export type DailySchedule = {
   date: string
   schedules: WorkSchedule[]
@@ -10,7 +12,7 @@ export type WorkSchedule = {
 }
 
 type RestTime = {
-  startTime: Time,
+  startTime: Time
   endTime: Time
 }
 
@@ -19,6 +21,6 @@ type Time = {
   minute: number
 }
 
-export function main(){
-
+export function main(): DailySchedule[] {
+  return getSchedules()
 }
