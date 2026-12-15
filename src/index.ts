@@ -1,3 +1,24 @@
+export type DailySchedule = {
+  date: string
+  schedules: WorkSchedule[]
+}
+
+export type WorkSchedule = {
+  startTime: Time
+  endTime: Time
+  restTimes: RestTime[]
+}
+
+type RestTime = {
+  startTime: Time,
+  endTime: Time
+}
+
+type Time = {
+  hour: number
+  minute: number
+}
+
 export function main(){
 
 }

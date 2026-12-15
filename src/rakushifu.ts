@@ -1,10 +1,35 @@
 import { CookieJar } from "tough-cookie"
 import setCookie from "set-cookie-parser"
 
+import type { DailySchedule, WorkSchedule } from "./index"
+
 type RakushifuSettings = {
   employeeCode: string
   password: string
   enterpriseCode: string
+}
+type ApiRestTime = {
+  start_hour: number
+  start_minute: number
+  end_hour: number
+  end_minute: number
+}
+
+type ApiSchedule = {
+  date: string
+  start_hour: number
+  start_minute: number
+  end_hour: number
+  end_minute: number
+  rest_times: ApiRestTime[] | null
+}
+
+type ApiSubmitTerm = {
+  schedules: ApiSchedule[]
+}
+
+type ApiResponse = {
+  user_submit_terms: ApiSubmitTerm[]
 }
 
 class GasSession {
@@ -45,7 +70,7 @@ class GasSession {
   }
 }
 
-export function getSchedules() {
+export function getSchedules(): DailySchedule[] {
   const session = new GasSession()
   const rakushifuSettings = loadSettings()
 
@@ -74,9 +99,54 @@ export function getSchedules() {
     throw new Error("スケジュール取得失敗")
   }
 
-  return JSON.parse(schedulesResponse.getContentText())
+  return parseSchedules(JSON.parse(schedulesResponse.getContentText()) as ApiResponse)
 }
 
+
+const parseSchedules = (
+  data: ApiResponse
+): DailySchedule[] => {
+  const dailySchedules = new Map<string, WorkSchedule[]>()
+
+  for (const term of data.user_submit_terms) {
+    for (const schedule of term.schedules) {
+      const workSchedule: WorkSchedule = {
+        startTime: {
+          hour: schedule.start_hour,
+          minute: schedule.start_minute,
+        },
+
+        endTime: {
+          hour: schedule.end_hour,
+          minute: schedule.end_minute,
+        },
+
+        restTimes: (schedule.rest_times ?? []).map(rest => ({
+          startTime: {
+            hour: rest.start_hour,
+            minute: rest.start_minute,
+          },
+          endTime: {
+            hour: rest.end_hour,
+            minute: rest.end_minute,
+          },
+        })),
+      }
+
+      const schedules = dailySchedules.get(schedule.date) ?? []
+      schedules.push(workSchedule)
+      dailySchedules.set(schedule.date, schedules)
+    }
+  }
+
+  return Array.from(
+    dailySchedules,
+    ([date, schedules]) => ({
+      date,
+      schedules,
+    })
+  )
+}
 function loadSettings(): RakushifuSettings {
   const content = HtmlService.createHtmlOutputFromFile("settings").getContent()
   return JSON.parse(content).rakushifu as RakushifuSettings
