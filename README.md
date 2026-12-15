@@ -1,6 +1,6 @@
 # rakusifu-gcalendar
 
-らくしふの確定シフトを取得し、Google カレンダーへ同期する Google Apps Script です。東京時間基準で当月 1 日から翌月末日までの確定シフトを取得し、新規登録・差分更新・今日以降の削除同期を行います。
+らくしふの確定シフトを Google カレンダーへ同期する Google Apps Script です。東京時間を基準に当月 1 日から翌月末日までの確定シフトを取得し、新規登録・差分更新・今日以降の削除同期を行います。
 
 ## セットアップ
 
@@ -13,7 +13,7 @@ npm run check
 
 ### 設定ファイルの作成
 
-リポジトリルートのコメント付きテンプレート `settings.example.html` を `dist/settings.html` にコピーし、認証情報とカレンダー設定を記入します。`dist/` は Git の対象外です。
+`npm run build`（または `npm run check`）を実行すると、`dist/settings.html` がまだない場合はリポジトリルートのテンプレート `settings.example.html` から自動生成されます。生成された `dist/settings.html` を編集して、認証情報とカレンダー設定を記入します。すでに `dist/settings.html` がある場合は、再ビルドしても上書きされません。`dist/` は Git の対象外です。
 
 `dist/settings.html` は JSON 形式ですが、文字列（`"..."`）の外側に `//` 行コメントや `/* ... */` ブロックコメントを記述できます（末尾の余分なカンマは使えません）。コメントのない通常の JSON もそのまま読み込めます。
 
@@ -104,14 +104,14 @@ npm run check
 - 予定の内容と識別タグ: 説明欄にはポジション（ある場合）と休憩時間（`HH:MM-HH:MM` 形式、休憩がない場合は `休憩なし`）を記載し、`showManagedLabel` が `true` のときは末尾に `managedLabel` を追加します。このスクリプトが作成・更新した予定には、識別用の非表示タグ（`managedBy: "rakusifu-gcalendar"`、`shiftId`、`shiftDate`、`fingerprint`）を常に付与します。
 - 既存予定との重複許可: `managedBy` タグが `"rakusifu-gcalendar"` ではない予定（手動登録や別ツールで作成した予定）には一切触れず、時間帯が重なっていてもそのまま残した上でシフト予定を登録します。
 - 差分更新: 取得した確定シフトを、このスクリプトが管理する予定と `shiftId` タグで照らし合わせます。未登録なら新規作成し、内容（日付・時刻・タイトル・説明欄・色・通知）に変更がなければ何もしません。変更がある場合は予定を作り直さず、既存予定を更新します。
-- 今日以降の削除同期: このスクリプトが管理する予定のうち今回の確定シフトに含まれない `shiftId` の予定は、タグの `shiftDate` が**東京時間の今日以降かつ翌月末日以下**の範囲にあるものだけを削除します。実行日より前の過去シフトや取得範囲外の予定は削除しません。前月末から当月 1 日にまたがるシフトであっても、`shiftDate` タグの日付で判定するため誤って削除しません。
-- 排他制御とエラー時の保護: 実行時は `LockService.getScriptLock()` でロックを取得し、終了時に必ず解放します。ロック取得に失敗した場合や、設定エラー・らくしふからの取得失敗が起きた場合は、Google カレンダーを一切変更せず終了します。
+- 今日以降の削除同期: このスクリプトが管理する予定のうち、`shiftId` が今回の確定シフトに含まれないものは、タグの `shiftDate` が**東京時間の今日以降かつ翌月末日以下**の範囲にある場合だけ削除します。実行日より前の過去シフトや取得範囲外の予定は削除しません。前月末から当月 1 日にまたがるシフトであっても、`shiftDate` タグの日付で判定するため誤って削除しません。
+- 排他制御とエラー時の保護: 実行時は `LockService.getScriptLock()` でロックを取得し、終了時に必ず解放します。ロックの取得やらくしふからの取得に失敗した場合、または設定エラーが起きた場合は、Google カレンダーを一切変更せず終了します。
 
 ## ビルドと clasp によるデプロイ・日次トリガーの設定
 
 ### 1. clasp の初期設定とビルド・デプロイ
 
-事前に Google Apps Script の設定画面（`https://script.google.com/home/usersettings`）で **Google Apps Script API** をオンにしておきます。`clasp` は `npx @google/clasp` で実行できます（導入済みの場合は `clasp` に読み替えてください）。
+事前に Google Apps Script の設定画面（`https://script.google.com/home/usersettings`）で **Google Apps Script API** をオンにしておきます。`clasp` は `npx @google/clasp` で実行できます。導入済みの場合は `clasp` に読み替えてください。
 
 1. Google アカウントでログインします。
 
@@ -129,8 +129,8 @@ npx @google/clasp create --type standalone --title "rakusifu-gcalendar" --rootDi
 npx @google/clasp clone <スクリプトID> --rootDir dist
 ```
 
-3. [設定ファイルの作成](#設定ファイルの作成) を参照して `dist/settings.html` を用意し、必要であれば `dist/appsscript.json` の `timeZone` を `"Asia/Tokyo"` にします。
-4. ビルドして `dist/` 配下（`dist/main.js`・`dist/settings.html`・`dist/appsscript.json`）を GAS へ反映します。
+3. `npm run build` を実行して `dist/main.js` と `dist/settings.html`（未作成時のみ）を生成します。[設定ファイルの作成](#設定ファイルの作成) を参照して `dist/settings.html` に認証情報とカレンダー設定を記入し、必要であれば `dist/appsscript.json` の `timeZone` を `"Asia/Tokyo"` にします。
+4. `dist/` 配下（`dist/main.js`・`dist/settings.html`・`dist/appsscript.json`）を Google Apps Script へ反映します。コードを更新したあとは再度 `npm run build` してから `push` してください（既存の `dist/settings.html` は上書きされません）。
 
 ```bash
 npm run build
@@ -159,5 +159,5 @@ npx @google/clasp push
 |---|---|
 | `npm test` | テストを実行する |
 | `npm run typecheck` | 型を検査する |
-| `npm run build` | `dist/main.js` を作る |
+| `npm run build` | `dist/main.js` を作る（`dist/settings.html` が未作成なら `settings.example.html` から生成する） |
 | `npm run check` | 型検査、テスト、ビルドを順に実行する（CIと同じ内容） |
