@@ -925,4 +925,39 @@ describe("getSchedules", () => {
       `${SCHEDULES_BASE_URL}?start_date=2026-04-01&end_date=2026-05-31`,
     )
   })
+
+  it("M01/M06: settings と now を明示して getSchedules を呼ぶと HtmlService を読まず指定した設定と基準日時で取得する", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-06-15T12:00:00+09:00"))
+    const { createHtmlOutputFromFile, fetch } = setupGasGlobals([
+      createResponse(201),
+      createResponse(302, { headers: { Location: "/home" } }),
+      createResponse(200, { body: EMPTY_COMPANY_JSON }),
+      createResponse(200, { body: EMPTY_SCHEDULES_JSON }),
+    ])
+
+    const result = getSchedules(
+      {
+        employeeCode: "explicit-emp",
+        password: "explicit-pass",
+        enterpriseCode: "explicit-org",
+      },
+      new Date("2026-12-31T15:00:00Z"),
+    )
+
+    expect(result).toEqual([])
+    expect(createHtmlOutputFromFile).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(4)
+    const signInPayload = fetch.mock.calls[0]?.[1]?.payload
+    expect(
+      JSON.parse(typeof signInPayload === "string" ? signInPayload : ""),
+    ).toEqual({
+      employee_code: "explicit-emp",
+      password: "explicit-pass",
+      enterprise_code: "explicit-org",
+    })
+    expect(fetch.mock.calls[3]?.[0]).toBe(
+      "https://explicit-org.enterprise.rakushifu.com/ajax/staff/v2/schedules/confirmed/me?start_date=2027-01-01&end_date=2027-02-28",
+    )
+  })
 })

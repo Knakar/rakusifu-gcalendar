@@ -14,6 +14,20 @@ const root = resolve(import.meta.dirname, "..")
 const srcDir = resolve(root, "src")
 const outFile = resolve(root, "dist/main.js")
 
+const EVENT_COLOR = {
+  PALE_BLUE: "1",
+  PALE_GREEN: "2",
+  MAUVE: "3",
+  PALE_RED: "4",
+  YELLOW: "5",
+  ORANGE: "6",
+  CYAN: "7",
+  GRAY: "8",
+  BLUE: "9",
+  GREEN: "10",
+  RED: "11",
+}
+
 describe("dist/main.js bundle", () => {
   let existed = false
   let previous
@@ -62,8 +76,55 @@ describe("dist/main.js bundle", () => {
     expect(builtCode).not.toMatch(forbiddenRuntimePattern)
   })
 
-  it("G02: 4グローバルを用意しない GAS 相当の VM で dist/main.js を評価し App() を呼ぶと、名前が引ける行と引けない行の両方について id と position を含む DailySchedule[] を返す", () => {
+  it("Q01: 旧誤記ファイルがなく、src/ と dist/main.js は URL、URLSearchParams、module、require に依存しない", () => {
+    expect(existsSync(resolve(srcDir, "googleCalnedar.ts"))).toBe(false)
+    expect(existsSync(resolve(srcDir, "googleCalendar.ts"))).toBe(true)
+
+    const entries = readdirSync(srcDir, { recursive: true })
+    const tsFiles = entries.filter(
+      (entry) => typeof entry === "string" && entry.endsWith(".ts"),
+    )
+    expect(tsFiles.length).toBeGreaterThan(0)
+
+    const forbiddenRuntimePattern =
+      /\bnew\s+URL\s*\(|\bURL\s*\.\s*(?:parse|canParse)\s*\(|\bnew\s+URLSearchParams\s*\(|\bURLSearchParams\s*\(|\bmodule\s*(?:\.\s*exports\b|\[)|\brequire\s*\(/
+
+    for (const file of tsFiles) {
+      const content = readFileSync(resolve(srcDir, file), "utf8")
+      expect(content, file).not.toMatch(forbiddenRuntimePattern)
+    }
+    expect(builtCode).not.toMatch(forbiddenRuntimePattern)
+  })
+
+  it("Q02: 標準組み込みと4サービスだけの VM で dist/main.js を評価し App() がコメント付き設定の読み込み・4通信・タグ付き予定作成・ロック解放を行う", () => {
+    const tokyoNow = new Date(Date.now() + 9 * 60 * 60 * 1000)
+    const year = tokyoNow.getUTCFullYear()
+    const month = String(tokyoNow.getUTCMonth() + 1).padStart(2, "0")
+    const shiftDate1 = `${year}-${month}-01`
+    const shiftDate2 = `${year}-${month}-02`
+
     const calls = []
+    const createdEvents = []
+    const lockCalls = []
+    let releaseCount = 0
+
+    const settingsWithComments = [
+      "// 統合設定ファイル（架空値）",
+      "{",
+      '  "rakushifu": {',
+      '    "employeeCode": "dummy-e",',
+      '    "password": "dummy-p",',
+      '    "enterpriseCode": "dummy-org"',
+      "  },",
+      "  /* カレンダー設定 */",
+      '  "calendar": {',
+      '    "title": "シフト",',
+      '    "color": "BLUE",',
+      '    "reminders": [{ "method": "popup", "minutes": 30 }]',
+      "  }",
+      "} // 末尾コメント",
+    ].join("\n")
+
     const responses = [
       {
         getResponseCode: () => 201,
@@ -101,7 +162,7 @@ describe("dist/main.js bundle", () => {
                 schedules: [
                   {
                     id: 9001,
-                    date: "2026-04-15",
+                    date: shiftDate1,
                     attending_genre_id: 10,
                     belonging_genre_id: 20,
                     start_hour: 9,
@@ -119,7 +180,7 @@ describe("dist/main.js bundle", () => {
                   },
                   {
                     id: 9002,
-                    date: "2026-04-16",
+                    date: shiftDate2,
                     attending_genre_id: 999,
                     belonging_genre_id: 20,
                     start_hour: 10,
@@ -135,19 +196,81 @@ describe("dist/main.js bundle", () => {
       },
     ]
 
+    const fakeCalendar = {
+      getEvents: () => [...createdEvents],
+      createEvent: (title, start, end, options) => {
+        const tags = new Map()
+        const reminderOps = []
+        const event = {
+          title,
+          start,
+          end,
+          description: options?.description ?? "",
+          color: null,
+          tags,
+          reminderOps,
+          getTag: (key) => tags.get(key) ?? null,
+          setTag: (key, value) => {
+            tags.set(key, value)
+            return event
+          },
+          setTime: (s, e) => {
+            event.start = s
+            event.end = e
+            return event
+          },
+          setTitle: (t) => {
+            event.title = t
+            return event
+          },
+          setDescription: (d) => {
+            event.description = d
+            return event
+          },
+          setColor: (c) => {
+            event.color = c
+            return event
+          },
+          removeAllReminders: () => {
+            reminderOps.push("removeAll")
+            return event
+          },
+          resetRemindersToDefault: () => {
+            reminderOps.push("resetToDefault")
+            return event
+          },
+          addPopupReminder: (m) => {
+            reminderOps.push(`popup:${m}`)
+            return event
+          },
+          addEmailReminder: (m) => {
+            reminderOps.push(`email:${m}`)
+            return event
+          },
+          deleteEvent: () => {},
+        }
+        createdEvents.push(event)
+        return event
+      },
+    }
+
     const context = vm.createContext({
+      LockService: {
+        getScriptLock: () => ({
+          tryLock: (timeoutMs) => {
+            lockCalls.push(timeoutMs)
+            return true
+          },
+          releaseLock: () => {
+            releaseCount += 1
+          },
+        }),
+      },
       HtmlService: {
         createHtmlOutputFromFile: (filename) => {
           expect(filename).toBe("settings")
           return {
-            getContent: () =>
-              JSON.stringify({
-                rakushifu: {
-                  employeeCode: "dummy-e",
-                  password: "dummy-p",
-                  enterpriseCode: "dummy-org",
-                },
-              }),
+            getContent: () => settingsWithComments,
           }
         },
       },
@@ -162,6 +285,11 @@ describe("dist/main.js bundle", () => {
           return response
         },
       },
+      CalendarApp: {
+        getDefaultCalendar: () => fakeCalendar,
+        getCalendarById: () => null,
+        EventColor: EVENT_COLOR,
+      },
     })
 
     expect(vm.runInContext("typeof URL", context)).toBe("undefined")
@@ -172,8 +300,10 @@ describe("dist/main.js bundle", () => {
     vm.runInContext(builtCode, context)
 
     expect(typeof context.App).toBe("function")
-    const rawResult = vm.runInContext("App()", context)
-    const result = JSON.parse(JSON.stringify(rawResult))
+    vm.runInContext("App()", context)
+
+    expect(lockCalls).toEqual([1000])
+    expect(releaseCount).toBe(1)
 
     expect(calls).toHaveLength(4)
     expect(calls[0].url).toBe(
@@ -200,36 +330,23 @@ describe("dist/main.js bundle", () => {
       "shared=token%3D1",
     ])
 
-    expect(result).toEqual([
-      {
-        date: "2026-04-15",
-        schedules: [
-          {
-            id: 9001,
-            position: "ホール",
-            startTime: { hour: 9, minute: 30 },
-            endTime: { hour: 18, minute: 0 },
-            restTimes: [
-              {
-                startTime: { hour: 12, minute: 0 },
-                endTime: { hour: 12, minute: 45 },
-              },
-            ],
-          },
-        ],
-      },
-      {
-        date: "2026-04-16",
-        schedules: [
-          {
-            id: 9002,
-            position: null,
-            startTime: { hour: 10, minute: 0 },
-            endTime: { hour: 14, minute: 0 },
-            restTimes: [],
-          },
-        ],
-      },
-    ])
+    expect(createdEvents).toHaveLength(2)
+
+    expect(createdEvents[0].title).toContain("シフト")
+    expect(createdEvents[0].title).toContain("ホール")
+    expect(createdEvents[0].color).toBe(EVENT_COLOR.BLUE)
+    expect(createdEvents[0].reminderOps).toEqual(["removeAll", "popup:30"])
+    expect(createdEvents[0].tags.get("managedBy")).toBe("rakusifu-gcalendar")
+    expect(createdEvents[0].tags.get("shiftId")).toBe("9001")
+    expect(createdEvents[0].tags.get("shiftDate")).toBe(shiftDate1)
+    expect(createdEvents[0].tags.get("fingerprint")).toBeTruthy()
+
+    expect(createdEvents[1].title).toBe("シフト")
+    expect(createdEvents[1].color).toBe(EVENT_COLOR.BLUE)
+    expect(createdEvents[1].reminderOps).toEqual(["removeAll", "popup:30"])
+    expect(createdEvents[1].tags.get("managedBy")).toBe("rakusifu-gcalendar")
+    expect(createdEvents[1].tags.get("shiftId")).toBe("9002")
+    expect(createdEvents[1].tags.get("shiftDate")).toBe(shiftDate2)
+    expect(createdEvents[1].tags.get("fingerprint")).toBeTruthy()
   })
 })

@@ -1,15 +1,15 @@
 import { getSchedules } from "./rakushifu"
+import { syncGoogleCalendar } from "./googleCalendar"
+import { loadSettings } from "./settings"
 
 export type DailySchedule = {
   date: string
   schedules: WorkSchedule[]
 }
 
-export type WorkSchedule = {
+export type WorkSchedule = RestTime & {
   id: number
   position: string | null
-  startTime: Time
-  endTime: Time
   restTimes: RestTime[]
 }
 
@@ -24,5 +24,16 @@ type Time = {
 }
 
 export function main(): DailySchedule[] {
-  return getSchedules()
+  const lock = LockService.getScriptLock()
+  if (!lock.tryLock(1000)) throw new Error("同期ロックを取得できません")
+
+  try {
+    const now = new Date(Date.now())
+    const { rakushifu, calendar } = loadSettings()
+    const days = getSchedules(rakushifu, now)
+    syncGoogleCalendar(days, calendar, now)
+    return days
+  } finally {
+    lock.releaseLock()
+  }
 }

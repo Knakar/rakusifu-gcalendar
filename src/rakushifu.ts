@@ -1,12 +1,9 @@
 import type { DailySchedule } from "./index"
 import { parseSchedules } from "./parseSchedules"
 import type { ApiResponse } from "./parseSchedules"
-
-type RakushifuSettings = {
-  employeeCode: string
-  password: string
-  enterpriseCode: string
-}
+import { loadSettings } from "./settings"
+import type { RakushifuSettings } from "./settings"
+import { getTokyoRange } from "./tokyoDate"
 
 type CompanyResponse = {
   genres: { id: number; name: string }[]
@@ -88,10 +85,12 @@ class GasSession {
   }
 }
 
-export function getSchedules(): DailySchedule[] {
+export function getSchedules(
+  settings: RakushifuSettings = loadSettings().rakushifu,
+  now?: Date,
+): DailySchedule[] {
   const session = new GasSession()
-  const content = HtmlService.createHtmlOutputFromFile("settings").getContent()
-  const { employeeCode, password, enterpriseCode } = JSON.parse(content).rakushifu as RakushifuSettings
+  const { employeeCode, password, enterpriseCode } = settings
 
   const accountHost = "api.accounts.rakushifu.com"
   const login = session.fetch(accountHost, "/sign_in_with_employee_code/browser", "", {
@@ -143,12 +142,7 @@ export function getSchedules(): DailySchedule[] {
   const company = JSON.parse(companyResponse.getContentText()) as CompanyResponse
   const genres = new Map(company.genres.map(({ id, name }) => [id, name]))
 
-  // Tokyo is UTC+09:00. Use UTC getters on the shifted time to avoid the runtime time zone.
-  const tokyoNow = new Date(Date.now() + 9 * 60 * 60 * 1000)
-  const year = tokyoNow.getUTCFullYear()
-  const month = tokyoNow.getUTCMonth()
-  const startDate = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10)
-  const endDate = new Date(Date.UTC(year, month + 2, 0)).toISOString().slice(0, 10)
+  const { startDate, endDate } = getTokyoRange(now ?? new Date(Date.now()))
 
   const schedulesResponse = session.fetch(
     enterpriseHost,
