@@ -77,7 +77,7 @@ npm run check
 | `calendar.title` | 任意 | `"シフト"` | カレンダーに登録する予定タイトルの基本文字列 |
 | `calendar.includePositionInTitle` | 任意 | `true` | `true` かつシフトにポジションがある場合、タイトルを `<title> (<ポジション>)` にする。`false` またはポジションがない場合は `title` のみ |
 | `calendar.color` | 任意 | `null` | 予定の基本色。`null` で色指定なし（新規作成時はカレンダー既定色、既存予定の更新時は既存色を維持） |
-| `calendar.positionColors` | 任意 | `{}` | ポジション名ごとの色上書きマップ（キーはポジション名と完全一致）。一致した場合は `color` より優先する |
+| `calendar.positionColors` | 任意 | `{}` | ポジション名ごとに色を上書きするマップ（キーはポジション名と完全一致）。一致した場合は `color` より優先する |
 | `calendar.reminders` | 任意 | `null` | 通知設定。`null` でカレンダー既定を維持（更新時は既定へ戻す）、`[]` で通知なし、`method`（`"popup"` または `"email"`）と `minutes`（0 以上の整数）のオブジェクト配列で個別指定 |
 | `calendar.showManagedLabel` | 任意 | `true` | `true` のとき説明欄末尾に `managedLabel` を追加する。`false` のときは非表示タグのみで管理する |
 | `calendar.managedLabel` | 任意 | `"らくしふから自動登録 (rakusifu-gcalendar)"` | `showManagedLabel` が `true` のときに説明欄末尾へ記載する文言 |
@@ -101,21 +101,45 @@ npm run check
 ## 同期の仕様
 
 - 取得期間と対象シフト: 実行時点の東京時間で当月 1 日から翌月末日までの確定シフトを取得します。休み（`off`）や削除済みのシフトは対象外です。`25:30` のような 24 時以降の終了時刻も翌日の時刻として登録します。
-- 予定の内容と識別タグ: 説明欄にはポジション（ある場合）と休憩時間（`HH:MM-HH:MM` 形式、休憩がない場合は `休憩なし`）を記載し、`showManagedLabel` が `true` のときは末尾に `managedLabel` を添えます。このスクリプトが作成・更新した予定には、識別用の非表示タグ（`managedBy: "rakusifu-gcalendar"`、`shiftId`、`shiftDate`、`fingerprint`）を常に付与します。
+- 予定の内容と識別タグ: 説明欄にはポジション（ある場合）と休憩時間（`HH:MM-HH:MM` 形式、休憩がない場合は `休憩なし`）を記載し、`showManagedLabel` が `true` のときは末尾に `managedLabel` を追加します。このスクリプトが作成・更新した予定には、識別用の非表示タグ（`managedBy: "rakusifu-gcalendar"`、`shiftId`、`shiftDate`、`fingerprint`）を常に付与します。
 - 既存予定との重複許可: `managedBy` タグが `"rakusifu-gcalendar"` ではない予定（手動登録や別ツールで作成した予定）には一切触れず、時間帯が重なっていてもそのまま残した上でシフト予定を登録します。
-- 差分更新: 取得した確定シフトを同じ `shiftId` タグのアプリ管理予定と突き合わせます。未登録なら新規作成し、内容（日付・時刻・タイトル・説明欄・色・通知）に変更がなければ何もしません。変更がある場合は予定を作り直さず、既存予定を更新します。
-- 今日以降の削除同期: アプリ管理予定のうち今回の確定シフトに含まれない `shiftId` の予定は、タグの `shiftDate` が**東京時間の今日以降かつ翌月末日以下**の範囲にあるものだけを削除します。実行日より前の過去シフトや取得範囲外の予定は削除しません。前月末からの日またぎシフトが当月 1 日にまたがっていても、`shiftDate` タグの日付で判定するため誤って削除しません。
+- 差分更新: 取得した確定シフトを、このスクリプトが管理する予定と `shiftId` タグで照らし合わせます。未登録なら新規作成し、内容（日付・時刻・タイトル・説明欄・色・通知）に変更がなければ何もしません。変更がある場合は予定を作り直さず、既存予定を更新します。
+- 今日以降の削除同期: このスクリプトが管理する予定のうち今回の確定シフトに含まれない `shiftId` の予定は、タグの `shiftDate` が**東京時間の今日以降かつ翌月末日以下**の範囲にあるものだけを削除します。実行日より前の過去シフトや取得範囲外の予定は削除しません。前月末から当月 1 日にまたがるシフトであっても、`shiftDate` タグの日付で判定するため誤って削除しません。
 - 排他制御とエラー時の保護: 実行時は `LockService.getScriptLock()` でロックを取得し、終了時に必ず解放します。ロック取得に失敗した場合や、設定エラー・らくしふからの取得失敗が起きた場合は、Google カレンダーを一切変更せず終了します。
 
-## Google Apps Script への配置と日次トリガーの設定
+## ビルドと clasp によるデプロイ・日次トリガーの設定
 
-### ファイルの配置と初回承認
+### 1. clasp の初期設定とビルド・デプロイ
 
-1. `npm run build` を実行して `dist/main.js` を生成します。
-2. `dist/main.js` と、編集した `dist/settings.html` を自分の Google Apps Script プロジェクト（スクリプト ID: `<スクリプトID>`）に配置します。HTML ファイル名は `settings.html` のままにします。
-3. Apps Script エディタの上部メニューで実行する関数に `App` を選び、「実行」をクリックして外部リクエストおよび Google カレンダーへのアクセス権限を承認します。
+事前に Google Apps Script の設定画面（`https://script.google.com/home/usersettings`）で **Google Apps Script API** をオンにしておきます。`clasp` は `npx @google/clasp` で実行できます（導入済みの場合は `clasp` に読み替えてください）。
 
-### 毎日 1 回の時間主導型トリガーの設定
+1. Google アカウントでログインします。
+
+```bash
+npx @google/clasp login
+```
+
+2. 新規プロジェクトを作るか、既存の Apps Script プロジェクト（スクリプト ID: `<スクリプトID>`）を `dist/` に紐づけます。作成される `.clasp.json` は Git の対象外です。
+
+```bash
+# 新規作成する場合
+npx @google/clasp create --type standalone --title "rakusifu-gcalendar" --rootDir dist
+
+# 既存プロジェクトへ紐づける場合
+npx @google/clasp clone <スクリプトID> --rootDir dist
+```
+
+3. [設定ファイルの作成](#設定ファイルの作成) を参照して `dist/settings.html` を用意し、必要であれば `dist/appsscript.json` の `timeZone` を `"Asia/Tokyo"` にします。
+4. ビルドして `dist/` 配下（`dist/main.js`・`dist/settings.html`・`dist/appsscript.json`）を GAS へ反映します。
+
+```bash
+npm run build
+npx @google/clasp push
+```
+
+5. `npx @google/clasp open` を実行するか、Google Drive / Apps Script 一覧から Apps Script エディタを開きます。上部メニューで実行する関数に `App` を選んで「実行」をクリックし、外部リクエストと Google カレンダーへのアクセス権限を承認します。
+
+### 2. 毎日 1 回の時間主導型トリガーの設定
 
 1. Apps Script エディタの左メニューから「トリガー」（時計アイコン）を開きます。
 2. 右下の「トリガーを追加」をクリックします。
@@ -137,7 +161,3 @@ npm run check
 | `npm run typecheck` | 型を検査する |
 | `npm run build` | `dist/main.js` を作る |
 | `npm run check` | 型検査、テスト、ビルドを順に実行する（CIと同じ内容） |
-
-## 開発の進め方
-
-機能の追加や変更では、設計、テスト、実装、レビューを別々のAIモデルに分担させます。使い方は[開発ハーネス](docs/harness.md)、エージェント向けの規則は[AGENTS.md](AGENTS.md)にあります。
