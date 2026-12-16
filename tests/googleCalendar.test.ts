@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { syncGoogleCalendar } from "../src/googleCalendar"
 import type { DailySchedule, WorkSchedule } from "../src/index"
+import { managedBy } from "../src/settings"
 import type { CalendarSettings } from "../src/settings"
+import type { ShiftChanges, ShiftSnapshot } from "../src/shiftChanges"
+import { getTokyoRange } from "../src/tokyoDate"
 
 const EVENT_COLOR = {
   PALE_BLUE: "1",
@@ -1332,146 +1335,1920 @@ describe("syncGoogleCalendar", () => {
     expect(calendar.createEvent).toHaveBeenCalledTimes(1)
     expect(calendar.events[2]?.tags.get("shiftId")).toBe("890")
   })
+})
 
-  it("D10: 同じ shiftId の管理予定が複数あり今回取得したとき getEvents 順の先頭だけを判定し後続は更新・削除しない", () => {
-    const days: DailySchedule[] = [
-      { date: "2026-04-20", schedules: [createWork({ id: 900 })] },
-    ]
-    const settings = createSettings()
+function pad2(n: number): string {
+  return String(n).padStart(2, "0")
+}
 
-    const probeCalendar = createFakeCalendar()
-    stubCalendarApp({ defaultCalendar: probeCalendar })
-    syncGoogleCalendar(days, settings, DEFAULT_NOW)
-    const validFingerprint = probeCalendar.events[0]?.tags.get("fingerprint")
-    expect(validFingerprint).toBeTruthy()
-    if (validFingerprint === undefined) {
-      return
-    }
+function tokyoDateMs(date: string, hour: number, minute: number): Date {
+  return new Date(
+    Date.parse(`${date}T00:00:00+09:00`) + (hour * 60 + minute) * 60_000,
+  )
+}
 
-    const firstStale = createFakeEvent({
-      title: "古い予定",
-      start: new Date("2026-04-20T09:00:00+09:00"),
-      end: new Date("2026-04-20T17:00:00+09:00"),
-      tags: {
-        managedBy: "rakusifu-gcalendar",
-        shiftId: "900",
-        shiftDate: "2026-04-20",
-        fingerprint: "stale-fp",
-      },
-    })
-    const secondMatching = createFakeEvent({
-      title: "一致している後続",
-      start: new Date("2026-04-20T09:00:00+09:00"),
-      end: new Date("2026-04-20T17:00:00+09:00"),
-      tags: {
-        managedBy: "rakusifu-gcalendar",
-        shiftId: "900",
-        shiftDate: "2026-04-20",
-        fingerprint: validFingerprint,
-      },
-    })
+function createSnapshot(overrides: Partial<ShiftSnapshot> = {}): ShiftSnapshot {
+  return {
+    id: overrides.id ?? 1001,
+    date: overrides.date ?? "2026-04-20",
+    position: overrides.position !== undefined ? overrides.position : "ホール",
+    startTime: overrides.startTime ?? { hour: 9, minute: 0 },
+    endTime: overrides.endTime ?? { hour: 17, minute: 0 },
+    restTimes: overrides.restTimes ?? [],
+  }
+}
 
-    const calendarA = createFakeCalendar([firstStale, secondMatching])
-    stubCalendarApp({ defaultCalendar: calendarA })
-    syncGoogleCalendar(days, settings, DEFAULT_NOW)
+function buildDisplayFields(
+  snapshot: ShiftSnapshot,
+  settings: CalendarSettings,
+) {
+  const start = tokyoDateMs(
+    snapshot.date,
+    snapshot.startTime.hour,
+    snapshot.startTime.minute,
+  )
+  const end = tokyoDateMs(
+    snapshot.date,
+    snapshot.endTime.hour,
+    snapshot.endTime.minute,
+  )
+  const title =
+    settings.includePositionInTitle && snapshot.position !== null
+      ? `${settings.title} (${snapshot.position})`
+      : settings.title
+  const lines: string[] = []
+  if (snapshot.position !== null) {
+    lines.push(`ポジション: ${snapshot.position}`)
+  }
+  if (snapshot.restTimes.length > 0) {
+    lines.push(
+      `休憩: ${snapshot.restTimes
+        .map(
+          (r) =>
+            `${pad2(r.startTime.hour)}:${pad2(r.startTime.minute)}-${pad2(r.endTime.hour)}:${pad2(r.endTime.minute)}`,
+        )
+        .join(", ")}`,
+    )
+  } else {
+    lines.push("休憩なし")
+  }
+  if (settings.showManagedLabel) {
+    lines.push(settings.managedLabel)
+  }
+  const description = lines.join("\n")
+  const resolvedColor =
+    snapshot.position !== null &&
+    Object.prototype.hasOwnProperty.call(
+      settings.positionColors,
+      snapshot.position,
+    )
+      ? (settings.positionColors[snapshot.position] ?? settings.color)
+      : settings.color
+  const remindersTuple =
+    settings.reminders === null
+      ? null
+      : settings.reminders.map((r) => [r.method, r.minutes])
+  const fingerprint = JSON.stringify([
+    snapshot.date,
+    start.getTime(),
+    end.getTime(),
+    title,
+    description,
+    resolvedColor,
+    remindersTuple,
+  ])
+  return { start, end, title, description, resolvedColor, fingerprint }
+}
 
-    expect(calendarA.createEvent).not.toHaveBeenCalled()
-    expect(firstStale.setTitle).toHaveBeenCalledTimes(1)
-    expect(firstStale.tags.get("fingerprint")).toBe(validFingerprint)
-    expectEventUntouched(secondMatching)
+function createLegacyEvent(
+  snapshot: ShiftSnapshot,
+  settings: CalendarSettings = createSettings(),
+): FakeEvent {
+  const { start, end, title, description, resolvedColor, fingerprint } =
+    buildDisplayFields(snapshot, settings)
+  return createFakeEvent({
+    title,
+    start,
+    end,
+    description,
+    color: resolvedColor,
+    tags: {
+      managedBy,
+      shiftId: String(snapshot.id),
+      shiftDate: snapshot.date,
+      fingerprint,
+    },
+  })
+}
 
-    const firstMatching = createFakeEvent({
-      title: "一致している先頭",
-      start: new Date("2026-04-20T09:00:00+09:00"),
-      end: new Date("2026-04-20T17:00:00+09:00"),
-      tags: {
-        managedBy: "rakusifu-gcalendar",
-        shiftId: "900",
-        shiftDate: "2026-04-20",
-        fingerprint: validFingerprint,
-      },
-    })
-    const secondStale = createFakeEvent({
-      title: "古い後続",
-      start: new Date("2026-04-20T09:00:00+09:00"),
-      end: new Date("2026-04-20T17:00:00+09:00"),
-      tags: {
-        managedBy: "rakusifu-gcalendar",
-        shiftId: "900",
-        shiftDate: "2026-04-20",
-        fingerprint: "stale-fp",
-      },
-    })
+function createMigratedEvent(
+  snapshot: ShiftSnapshot,
+  settings: CalendarSettings = createSettings(),
+): FakeEvent {
+  const { start, end, title, description, resolvedColor, fingerprint } =
+    buildDisplayFields(snapshot, settings)
+  return createFakeEvent({
+    title,
+    start,
+    end,
+    description,
+    color: resolvedColor,
+    tags: {
+      managedBy,
+      shiftId: String(snapshot.id),
+      shiftDate: snapshot.date,
+      fingerprint,
+      shiftSnapshot: JSON.stringify(snapshot),
+    },
+  })
+}
 
-    const calendarB = createFakeCalendar([firstMatching, secondStale])
-    stubCalendarApp({ defaultCalendar: calendarB })
-    syncGoogleCalendar(days, settings, DEFAULT_NOW)
+function sortById<T extends { id: number }>(items: readonly T[]): T[] {
+  return items.slice().sort((a, b) => a.id - b.id)
+}
 
-    expect(calendarB.createEvent).not.toHaveBeenCalled()
-    expectEventUntouched(firstMatching)
-    expectEventUntouched(secondStale)
+function sortUpdatedById(
+  items: ShiftChanges["updated"],
+): ShiftChanges["updated"] {
+  return items.slice().sort((a, b) => a.after.id - b.after.id)
+}
+
+function parseSnapshotTag(event: FakeEvent | undefined): ShiftSnapshot {
+  const raw = event?.tags.get("shiftSnapshot")
+  expect(typeof raw).toBe("string")
+  return JSON.parse(raw ?? "") as ShiftSnapshot
+}
+
+describe("syncGoogleCalendar 変更検知", () => {
+  it("D01: 前回も今回も空のとき差分はすべて空配列", () => {
+    const calendar = createFakeCalendar()
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar([], createSettings(), DEFAULT_NOW)
+
+    expect(calendar.createEvent).not.toHaveBeenCalled()
+    expect(changes).toEqual({ added: [], updated: [], deleted: [] })
   })
 
-  it("D11: 同じ shiftId の管理予定が複数あり今回未取得のとき先頭だけを D06・D07 で判定し後続は削除範囲内でも残す", () => {
-    const dup1First = createFakeEvent({
-      title: "先頭（範囲内）",
-      start: new Date("2026-04-20T09:00:00+09:00"),
-      end: new Date("2026-04-20T17:00:00+09:00"),
-      tags: {
-        managedBy: "rakusifu-gcalendar",
-        shiftId: "910",
-        shiftDate: "2026-04-20",
-        fingerprint: "fp",
-      },
+  it("D02: 範囲内の新 ID は予定を作り5タグを保存し added に全項目を1件返す", () => {
+    const calendar = createFakeCalendar()
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const work = createWork({
+      id: 201,
+      position: "ホール",
+      startTime: { hour: 9, minute: 30 },
+      endTime: { hour: 18, minute: 0 },
+      restTimes: [
+        {
+          startTime: { hour: 12, minute: 0 },
+          endTime: { hour: 12, minute: 45 },
+        },
+      ],
     })
-    const dup1Second = createFakeEvent({
-      title: "後続（範囲内）",
-      start: new Date("2026-04-20T09:00:00+09:00"),
-      end: new Date("2026-04-20T17:00:00+09:00"),
-      tags: {
-        managedBy: "rakusifu-gcalendar",
-        shiftId: "910",
-        shiftDate: "2026-04-20",
-        fingerprint: "fp",
+    const expectedSnapshot: ShiftSnapshot = { date: "2026-04-20", ...work }
+
+    const changes = syncGoogleCalendar(
+      [{ date: "2026-04-20", schedules: [work] }],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(calendar.events).toHaveLength(1)
+    const created = calendar.events[0]
+    expect(created?.tags.get("managedBy")).toBe(managedBy)
+    expect(created?.tags.get("shiftId")).toBe("201")
+    expect(created?.tags.get("shiftDate")).toBe("2026-04-20")
+    expect(created?.tags.get("fingerprint")).toBeTruthy()
+    expect(parseSnapshotTag(created)).toEqual(expectedSnapshot)
+    expect(changes).toEqual({
+      added: [expectedSnapshot],
+      updated: [],
+      deleted: [],
+    })
+  })
+
+  it("D03: 同じ ID で勤務日だけ範囲内移動すると既存予定の日時・タグを更新し changedFields=['date'] を返す", () => {
+    const before = createSnapshot({ id: 301, date: "2026-04-20" })
+    const after = createSnapshot({ id: 301, date: "2026-04-25" })
+    const existing = createMigratedEvent(before)
+    const calendar = createFakeCalendar([existing])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: after.date,
+          schedules: [
+            {
+              id: after.id,
+              position: after.position,
+              startTime: after.startTime,
+              endTime: after.endTime,
+              restTimes: after.restTimes,
+            },
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(calendar.createEvent).not.toHaveBeenCalled()
+    expect(existing.deleteEvent).not.toHaveBeenCalled()
+    expect(existing.setTime).toHaveBeenCalledTimes(1)
+    expect(existing.state.start.getTime()).toBe(
+      tokyoDateMs("2026-04-25", 9, 0).getTime(),
+    )
+    expect(existing.state.end.getTime()).toBe(
+      tokyoDateMs("2026-04-25", 17, 0).getTime(),
+    )
+    expect(existing.tags.get("shiftDate")).toBe("2026-04-25")
+    expect(parseSnapshotTag(existing)).toEqual(after)
+    expect(changes).toEqual({
+      added: [],
+      updated: [{ before, after, changedFields: ["date"] }],
+      deleted: [],
+    })
+  })
+
+  it("D04: 開始の分だけ変化すると同じ予定を更新し startTime のみ記録する", () => {
+    const before = createSnapshot({
+      id: 401,
+      startTime: { hour: 9, minute: 0 },
+    })
+    const after = createSnapshot({
+      id: 401,
+      startTime: { hour: 9, minute: 30 },
+    })
+    const existing = createMigratedEvent(before)
+    const calendar = createFakeCalendar([existing])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: after.date,
+          schedules: [
+            createWork({
+              id: after.id,
+              startTime: after.startTime,
+              endTime: after.endTime,
+              position: after.position,
+              restTimes: after.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(calendar.createEvent).not.toHaveBeenCalled()
+    expect(existing.deleteEvent).not.toHaveBeenCalled()
+    expect(existing.setTime).toHaveBeenCalledTimes(1)
+    expect(parseSnapshotTag(existing)).toEqual(after)
+    expect(changes).toEqual({
+      added: [],
+      updated: [{ before, after, changedFields: ["startTime"] }],
+      deleted: [],
+    })
+  })
+
+  it("D05: 終了の時だけ変化すると同じ予定を更新し endTime のみ記録する", () => {
+    const before = createSnapshot({
+      id: 501,
+      endTime: { hour: 17, minute: 0 },
+    })
+    const after = createSnapshot({
+      id: 501,
+      endTime: { hour: 18, minute: 0 },
+    })
+    const existing = createMigratedEvent(before)
+    const calendar = createFakeCalendar([existing])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: after.date,
+          schedules: [
+            createWork({
+              id: after.id,
+              startTime: after.startTime,
+              endTime: after.endTime,
+              position: after.position,
+              restTimes: after.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(calendar.createEvent).not.toHaveBeenCalled()
+    expect(existing.deleteEvent).not.toHaveBeenCalled()
+    expect(existing.setTime).toHaveBeenCalledTimes(1)
+    expect(parseSnapshotTag(existing)).toEqual(after)
+    expect(changes).toEqual({
+      added: [],
+      updated: [{ before, after, changedFields: ["endTime"] }],
+      deleted: [],
+    })
+  })
+
+  it.each<{
+    label: string
+    beforePos: string | null
+    afterPos: string | null
+    expectedColor: string
+    expectedDescLine: string | null
+  }>([
+    {
+      label: "ホール -> キッチン",
+      beforePos: "ホール",
+      afterPos: "キッチン",
+      expectedColor: EVENT_COLOR.GREEN,
+      expectedDescLine: "ポジション: キッチン",
+    },
+    {
+      label: "ホール -> null",
+      beforePos: "ホール",
+      afterPos: null,
+      expectedColor: EVENT_COLOR.BLUE,
+      expectedDescLine: null,
+    },
+    {
+      label: "null -> キッチン",
+      beforePos: null,
+      afterPos: "キッチン",
+      expectedColor: EVENT_COLOR.GREEN,
+      expectedDescLine: "ポジション: キッチン",
+    },
+  ])(
+    "D06: position 変更（$label）は付記無効でも position を記録し説明と該当色を再計算する",
+    ({ beforePos, afterPos, expectedColor, expectedDescLine }) => {
+      const settings = createSettings({
+        includePositionInTitle: false,
+        color: "9",
+        positionColors: { ホール: "11", キッチン: "10" },
+      })
+      const before = createSnapshot({ id: 601, position: beforePos })
+      const after = createSnapshot({ id: 601, position: afterPos })
+      const existing = createMigratedEvent(before, settings)
+      const calendar = createFakeCalendar([existing])
+      stubCalendarApp({ defaultCalendar: calendar })
+
+      const changes = syncGoogleCalendar(
+        [
+          {
+            date: after.date,
+            schedules: [
+              createWork({
+                id: after.id,
+                position: after.position,
+                startTime: after.startTime,
+                endTime: after.endTime,
+                restTimes: after.restTimes,
+              }),
+            ],
+          },
+        ],
+        settings,
+        DEFAULT_NOW,
+      )
+
+      expect(existing.state.title).toBe("シフト")
+      expect(existing.setColor).toHaveBeenCalledWith(expectedColor)
+      if (expectedDescLine !== null) {
+        expect(existing.state.description).toContain(expectedDescLine)
+      } else {
+        expect(existing.state.description).not.toContain("ポジション:")
+      }
+      expect(parseSnapshotTag(existing)).toEqual(after)
+      expect(changes).toEqual({
+        added: [],
+        updated: [{ before, after, changedFields: ["position"] }],
+        deleted: [],
+      })
+    },
+  )
+
+  it.each<{
+    label: string
+    beforeRests: WorkSchedule["restTimes"]
+    afterRests: WorkSchedule["restTimes"]
+    expectedDescPart: string
+  }>([
+    {
+      label: "休憩の追加",
+      beforeRests: [],
+      afterRests: [
+        {
+          startTime: { hour: 12, minute: 0 },
+          endTime: { hour: 12, minute: 30 },
+        },
+      ],
+      expectedDescPart: "休憩: 12:00-12:30",
+    },
+    {
+      label: "休憩の消滅",
+      beforeRests: [
+        {
+          startTime: { hour: 12, minute: 0 },
+          endTime: { hour: 12, minute: 30 },
+        },
+      ],
+      afterRests: [],
+      expectedDescPart: "休憩なし",
+    },
+    {
+      label: "二件目の開始変更",
+      beforeRests: [
+        {
+          startTime: { hour: 12, minute: 0 },
+          endTime: { hour: 12, minute: 30 },
+        },
+        {
+          startTime: { hour: 15, minute: 0 },
+          endTime: { hour: 15, minute: 15 },
+        },
+      ],
+      afterRests: [
+        {
+          startTime: { hour: 12, minute: 0 },
+          endTime: { hour: 12, minute: 30 },
+        },
+        {
+          startTime: { hour: 15, minute: 5 },
+          endTime: { hour: 15, minute: 15 },
+        },
+      ],
+      expectedDescPart: "休憩: 12:00-12:30, 15:05-15:15",
+    },
+    {
+      label: "二件目の終了変更",
+      beforeRests: [
+        {
+          startTime: { hour: 12, minute: 0 },
+          endTime: { hour: 12, minute: 30 },
+        },
+        {
+          startTime: { hour: 15, minute: 0 },
+          endTime: { hour: 15, minute: 15 },
+        },
+      ],
+      afterRests: [
+        {
+          startTime: { hour: 12, minute: 0 },
+          endTime: { hour: 12, minute: 30 },
+        },
+        {
+          startTime: { hour: 15, minute: 0 },
+          endTime: { hour: 15, minute: 30 },
+        },
+      ],
+      expectedDescPart: "休憩: 12:00-12:30, 15:00-15:30",
+    },
+  ])(
+    "D07: $label のとき説明を更新し restTimes を1度だけ記録する",
+    ({ beforeRests, afterRests, expectedDescPart }) => {
+      const before = createSnapshot({ id: 701, restTimes: beforeRests })
+      const after = createSnapshot({ id: 701, restTimes: afterRests })
+      const existing = createMigratedEvent(before)
+      const calendar = createFakeCalendar([existing])
+      stubCalendarApp({ defaultCalendar: calendar })
+
+      const changes = syncGoogleCalendar(
+        [
+          {
+            date: after.date,
+            schedules: [
+              createWork({
+                id: after.id,
+                position: after.position,
+                startTime: after.startTime,
+                endTime: after.endTime,
+                restTimes: after.restTimes,
+              }),
+            ],
+          },
+        ],
+        createSettings(),
+        DEFAULT_NOW,
+      )
+
+      expect(existing.setDescription).toHaveBeenCalledTimes(1)
+      expect(existing.state.description).toContain(expectedDescPart)
+      expect(parseSnapshotTag(existing)).toEqual(after)
+      expect(changes).toEqual({
+        added: [],
+        updated: [{ before, after, changedFields: ["restTimes"] }],
+        deleted: [],
+      })
+    },
+  )
+
+  it("D08: 複数項目が同時に変化したとき1件の updated に完全な before・after と型記載順の変化項目のみを返す", () => {
+    const before = createSnapshot({
+      id: 801,
+      date: "2026-04-20",
+      position: "ホール",
+      startTime: { hour: 9, minute: 0 },
+      endTime: { hour: 17, minute: 0 },
+      restTimes: [],
+    })
+    const after = createSnapshot({
+      id: 801,
+      date: "2026-04-22",
+      position: "キッチン",
+      startTime: { hour: 10, minute: 30 },
+      endTime: { hour: 19, minute: 15 },
+      restTimes: [
+        {
+          startTime: { hour: 14, minute: 0 },
+          endTime: { hour: 14, minute: 30 },
+        },
+      ],
+    })
+    const existing = createMigratedEvent(before)
+    const calendar = createFakeCalendar([existing])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: after.date,
+          schedules: [
+            createWork({
+              id: after.id,
+              position: after.position,
+              startTime: after.startTime,
+              endTime: after.endTime,
+              restTimes: after.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(calendar.createEvent).not.toHaveBeenCalled()
+    expect(existing.deleteEvent).not.toHaveBeenCalled()
+    expect(parseSnapshotTag(existing)).toEqual(after)
+    expect(changes).toEqual({
+      added: [],
+      updated: [
+        {
+          before,
+          after,
+          changedFields: [
+            "date",
+            "startTime",
+            "endTime",
+            "position",
+            "restTimes",
+          ],
+        },
+      ],
+      deleted: [],
+    })
+  })
+
+  it("D09: 値が同じ別オブジェクトで再同期すると差分なしで書き込みもしない", () => {
+    const calendar = createFakeCalendar()
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const makeDays = (): DailySchedule[] => [
+      {
+        date: "2026-04-20",
+        schedules: [
+          {
+            id: 901,
+            position: "ホール",
+            startTime: { hour: 9, minute: 0 },
+            endTime: { hour: 17, minute: 0 },
+            restTimes: [
+              {
+                startTime: { hour: 12, minute: 0 },
+                endTime: { hour: 12, minute: 30 },
+              },
+            ],
+          },
+        ],
       },
+    ]
+
+    syncGoogleCalendar(makeDays(), createSettings(), DEFAULT_NOW)
+    const event = calendar.events[0]
+    expect(event).toBeDefined()
+    if (event === undefined) {
+      return
+    }
+    calendar.createEvent.mockClear()
+    clearEventSpies(event)
+
+    const changes = syncGoogleCalendar(makeDays(), createSettings(), DEFAULT_NOW)
+
+    expect(changes).toEqual({ added: [], updated: [], deleted: [] })
+    expect(calendar.createEvent).not.toHaveBeenCalled()
+    expectEventUntouched(event)
+  })
+
+  it.each<{
+    label: string
+    initialSettings: CalendarSettings
+    nextSettings: CalendarSettings
+  }>([
+    {
+      label: "title 変更",
+      initialSettings: createSettings({ title: "シフト" }),
+      nextSettings: createSettings({ title: "バイト" }),
+    },
+    {
+      label: "includePositionInTitle 変更",
+      initialSettings: createSettings({ includePositionInTitle: true }),
+      nextSettings: createSettings({ includePositionInTitle: false }),
+    },
+    {
+      label: "color 変更",
+      initialSettings: createSettings({ color: "9" }),
+      nextSettings: createSettings({ color: "11" }),
+    },
+    {
+      label: "positionColors 変更",
+      initialSettings: createSettings({ positionColors: { ホール: "11" } }),
+      nextSettings: createSettings({ positionColors: { ホール: "10" } }),
+    },
+    {
+      label: "reminders 変更",
+      initialSettings: createSettings({
+        reminders: [{ method: "popup", minutes: 30 }],
+      }),
+      nextSettings: createSettings({
+        reminders: [{ method: "email", minutes: 10 }],
+      }),
+    },
+    {
+      label: "showManagedLabel 変更",
+      initialSettings: createSettings({ showManagedLabel: true }),
+      nextSettings: createSettings({ showManagedLabel: false }),
+    },
+    {
+      label: "managedLabel 変更",
+      initialSettings: createSettings({
+        showManagedLabel: true,
+        managedLabel: "旧ラベル",
+      }),
+      nextSettings: createSettings({
+        showManagedLabel: true,
+        managedLabel: "新ラベル",
+      }),
+    },
+  ])(
+    "D10: 表示設定のみ変化（$label）は表示・通知・fingerprint を更新し全差分は空",
+    ({ initialSettings, nextSettings }) => {
+      const snapshot = createSnapshot({ id: 1001, position: "ホール" })
+      const existing = createMigratedEvent(snapshot, initialSettings)
+      const prevFingerprint = existing.tags.get("fingerprint")
+      const calendar = createFakeCalendar([existing])
+      stubCalendarApp({ defaultCalendar: calendar })
+
+      const changes = syncGoogleCalendar(
+        [
+          {
+            date: snapshot.date,
+            schedules: [
+              createWork({
+                id: snapshot.id,
+                position: snapshot.position,
+                startTime: snapshot.startTime,
+                endTime: snapshot.endTime,
+                restTimes: snapshot.restTimes,
+              }),
+            ],
+          },
+        ],
+        nextSettings,
+        DEFAULT_NOW,
+      )
+
+      expect(calendar.createEvent).not.toHaveBeenCalled()
+      expect(existing.deleteEvent).not.toHaveBeenCalled()
+      expect(existing.tags.get("fingerprint")).not.toBe(prevFingerprint)
+      expect(parseSnapshotTag(existing)).toEqual(snapshot)
+      expect(changes).toEqual({ added: [], updated: [], deleted: [] })
+    },
+  )
+
+  it("D11: 旧 ID が今回一覧にない（空一覧も含む）とき対象予定を削除し deleted に削除前の全項目を返す", () => {
+    const kept = createSnapshot({ id: 1101, date: "2026-04-20" })
+    const removed = createSnapshot({
+      id: 1102,
+      date: "2026-04-22",
+      position: "キッチン",
+      restTimes: [
+        {
+          startTime: { hour: 13, minute: 0 },
+          endTime: { hour: 13, minute: 30 },
+        },
+      ],
+    })
+    const keptEvent = createMigratedEvent(kept)
+    const removedEvent = createMigratedEvent(removed)
+    const calendar = createFakeCalendar([keptEvent, removedEvent])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const firstChanges = syncGoogleCalendar(
+      [
+        {
+          date: kept.date,
+          schedules: [
+            createWork({
+              id: kept.id,
+              position: kept.position,
+              startTime: kept.startTime,
+              endTime: kept.endTime,
+              restTimes: kept.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(removedEvent.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(keptEvent.deleteEvent).not.toHaveBeenCalled()
+    expect(firstChanges).toEqual({
+      added: [],
+      updated: [],
+      deleted: [removed],
     })
 
-    const dup2FirstPast = createFakeEvent({
-      title: "先頭（Tより前）",
-      start: new Date("2026-04-10T09:00:00+09:00"),
-      end: new Date("2026-04-10T17:00:00+09:00"),
+    const secondChanges = syncGoogleCalendar([], createSettings(), DEFAULT_NOW)
+    expect(keptEvent.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(secondChanges).toEqual({
+      added: [],
+      updated: [],
+      deleted: [kept],
+    })
+  })
+
+  it("D14: 同日同時刻で ID が交代すると旧予定を削除し新予定を作成し deleted・added が各1件で updated は空", () => {
+    const oldSnap = createSnapshot({
+      id: 1401,
+      date: "2026-04-20",
+      position: "ホール",
+      startTime: { hour: 9, minute: 0 },
+      endTime: { hour: 17, minute: 0 },
+      restTimes: [],
+    })
+    const newSnap = createSnapshot({
+      id: 1402,
+      date: "2026-04-20",
+      position: "ホール",
+      startTime: { hour: 9, minute: 0 },
+      endTime: { hour: 17, minute: 0 },
+      restTimes: [],
+    })
+    const oldEvent = createMigratedEvent(oldSnap)
+    const calendar = createFakeCalendar([oldEvent])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: newSnap.date,
+          schedules: [
+            createWork({
+              id: newSnap.id,
+              position: newSnap.position,
+              startTime: newSnap.startTime,
+              endTime: newSnap.endTime,
+              restTimes: newSnap.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(oldEvent.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(calendar.createEvent).toHaveBeenCalledTimes(1)
+    expect(changes).toEqual({
+      added: [newSnap],
+      updated: [],
+      deleted: [oldSnap],
+    })
+  })
+
+  it("D15: today（終了済み勤務含む）と endDate 当日の追加・更新・削除はすべて対象", () => {
+    const todayUpdatedBefore = createSnapshot({
+      id: 1501,
+      date: "2026-04-15",
+      startTime: { hour: 6, minute: 0 },
+      endTime: { hour: 9, minute: 0 },
+    })
+    const todayUpdatedAfter = createSnapshot({
+      id: 1501,
+      date: "2026-04-15",
+      startTime: { hour: 6, minute: 0 },
+      endTime: { hour: 10, minute: 0 },
+    })
+    const todayDeleted = createSnapshot({
+      id: 1502,
+      date: "2026-04-15",
+      startTime: { hour: 7, minute: 0 },
+      endTime: { hour: 11, minute: 0 },
+    })
+    const todayAdded = createSnapshot({
+      id: 1503,
+      date: "2026-04-15",
+      startTime: { hour: 8, minute: 0 },
+      endTime: { hour: 10, minute: 0 },
+    })
+    const endDeleted = createSnapshot({ id: 1504, date: "2026-05-31" })
+    const endAdded = createSnapshot({ id: 1505, date: "2026-05-31" })
+
+    const evTodayUpdated = createMigratedEvent(todayUpdatedBefore)
+    const evTodayDeleted = createMigratedEvent(todayDeleted)
+    const evEndDeleted = createMigratedEvent(endDeleted)
+    const calendar = createFakeCalendar([
+      evTodayUpdated,
+      evTodayDeleted,
+      evEndDeleted,
+    ])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: "2026-04-15",
+          schedules: [
+            createWork({
+              id: todayUpdatedAfter.id,
+              startTime: todayUpdatedAfter.startTime,
+              endTime: todayUpdatedAfter.endTime,
+              position: todayUpdatedAfter.position,
+              restTimes: todayUpdatedAfter.restTimes,
+            }),
+            createWork({
+              id: todayAdded.id,
+              startTime: todayAdded.startTime,
+              endTime: todayAdded.endTime,
+              position: todayAdded.position,
+              restTimes: todayAdded.restTimes,
+            }),
+          ],
+        },
+        {
+          date: "2026-05-31",
+          schedules: [
+            createWork({
+              id: endAdded.id,
+              startTime: endAdded.startTime,
+              endTime: endAdded.endTime,
+              position: endAdded.position,
+              restTimes: endAdded.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(evTodayDeleted.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(evEndDeleted.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(evTodayUpdated.setTime).toHaveBeenCalledTimes(1)
+    expect(sortById(changes.added)).toEqual([todayAdded, endAdded])
+    expect(sortUpdatedById(changes.updated)).toEqual([
+      {
+        before: todayUpdatedBefore,
+        after: todayUpdatedAfter,
+        changedFields: ["endTime"],
+      },
+    ])
+    expect(sortById(changes.deleted)).toEqual([todayDeleted, endDeleted])
+  })
+
+  it("D16: 当月の昨日以前で追加・更新は同期するが差分なし、消滅しても削除せず差分なし", () => {
+    const pastUpdatedBefore = createSnapshot({
+      id: 1601,
+      date: "2026-04-10",
+      endTime: { hour: 16, minute: 0 },
+    })
+    const pastUpdatedAfter = createSnapshot({
+      id: 1601,
+      date: "2026-04-14",
+      endTime: { hour: 17, minute: 0 },
+    })
+    const pastDisappeared = createSnapshot({ id: 1602, date: "2026-04-14" })
+    const pastAdded = createSnapshot({ id: 1603, date: "2026-04-14" })
+
+    const evUpdated = createMigratedEvent(pastUpdatedBefore)
+    const evDisappeared = createMigratedEvent(pastDisappeared)
+    const calendar = createFakeCalendar([evUpdated, evDisappeared])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: "2026-04-14",
+          schedules: [
+            createWork({
+              id: pastUpdatedAfter.id,
+              startTime: pastUpdatedAfter.startTime,
+              endTime: pastUpdatedAfter.endTime,
+              position: pastUpdatedAfter.position,
+              restTimes: pastUpdatedAfter.restTimes,
+            }),
+            createWork({
+              id: pastAdded.id,
+              startTime: pastAdded.startTime,
+              endTime: pastAdded.endTime,
+              position: pastAdded.position,
+              restTimes: pastAdded.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(evUpdated.setTime).toHaveBeenCalledTimes(1)
+    expect(parseSnapshotTag(evUpdated)).toEqual(pastUpdatedAfter)
+    expect(calendar.createEvent).toHaveBeenCalledTimes(1)
+    expect(evDisappeared.deleteEvent).not.toHaveBeenCalled()
+    expect(changes).toEqual({ added: [], updated: [], deleted: [] })
+  })
+
+  it("D17: 前月末からの持ち越しや endDate 翌日分が検索に混入しても shiftDate で保護し削除・差分なし", () => {
+    const prevCarryover = createMigratedEvent(
+      createSnapshot({
+        id: 1701,
+        date: "2026-03-31",
+        startTime: { hour: 22, minute: 0 },
+        endTime: { hour: 26, minute: 0 },
+      }),
+    )
+    const nextDayAfterEnd = createMigratedEvent(
+      createSnapshot({
+        id: 1702,
+        date: "2026-06-01",
+        startTime: { hour: 9, minute: 0 },
+        endTime: { hour: 17, minute: 0 },
+      }),
+    )
+    const calendar = createFakeCalendar([prevCarryover, nextDayAfterEnd])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [],
+      createSettings(),
+      new Date("2026-04-01T09:00:00+09:00"),
+    )
+
+    expect(prevCarryover.deleteEvent).not.toHaveBeenCalled()
+    expect(nextDayAfterEnd.deleteEvent).not.toHaveBeenCalled()
+    expect(changes).toEqual({ added: [], updated: [], deleted: [] })
+  })
+
+  it.each([
+    {
+      label: "月末直前 (2026-03-31T14:59:59Z)",
+      nowIso: "2026-03-31T14:59:59Z",
+      expected: {
+        startDate: "2026-03-01",
+        today: "2026-03-31",
+        endDate: "2026-04-30",
+      },
+    },
+    {
+      label: "月替わり直後 (2026-03-31T15:00:00Z)",
+      nowIso: "2026-03-31T15:00:00Z",
+      expected: {
+        startDate: "2026-04-01",
+        today: "2026-04-01",
+        endDate: "2026-05-31",
+      },
+    },
+    {
+      label: "年越し直前 (2026-12-31T14:59:59Z)",
+      nowIso: "2026-12-31T14:59:59Z",
+      expected: {
+        startDate: "2026-12-01",
+        today: "2026-12-31",
+        endDate: "2027-01-31",
+      },
+    },
+    {
+      label: "年越し直後 (2026-12-31T15:00:00Z)",
+      nowIso: "2026-12-31T15:00:00Z",
+      expected: {
+        startDate: "2027-01-01",
+        today: "2027-01-01",
+        endDate: "2027-02-28",
+      },
+    },
+  ])(
+    "D18: getTokyoRange は $label から東京の当月初日・今日・翌月末日を算出する",
+    ({ nowIso, expected }) => {
+      expect(getTokyoRange(new Date(nowIso))).toEqual(expected)
+    },
+  )
+
+  it("D19: endDate の 22:00〜26:00 と 24:30〜27:00 は再同期で増えず消滅時に削除され勤務日と拡張時刻を維持する", () => {
+    const calendar = createFakeCalendar()
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const snap1 = createSnapshot({
+      id: 1901,
+      date: "2026-05-31",
+      startTime: { hour: 22, minute: 0 },
+      endTime: { hour: 26, minute: 0 },
+      restTimes: [
+        {
+          startTime: { hour: 24, minute: 0 },
+          endTime: { hour: 24, minute: 30 },
+        },
+      ],
+    })
+    const snap2 = createSnapshot({
+      id: 1902,
+      date: "2026-05-31",
+      startTime: { hour: 24, minute: 30 },
+      endTime: { hour: 27, minute: 0 },
+      restTimes: [],
+    })
+    const days: DailySchedule[] = [
+      {
+        date: "2026-05-31",
+        schedules: [
+          createWork({
+            id: snap1.id,
+            position: snap1.position,
+            startTime: snap1.startTime,
+            endTime: snap1.endTime,
+            restTimes: snap1.restTimes,
+          }),
+          createWork({
+            id: snap2.id,
+            position: snap2.position,
+            startTime: snap2.startTime,
+            endTime: snap2.endTime,
+            restTimes: snap2.restTimes,
+          }),
+        ],
+      },
+    ]
+
+    const first = syncGoogleCalendar(days, createSettings(), DEFAULT_NOW)
+    expect(calendar.events).toHaveLength(2)
+    expect(sortById(first.added)).toEqual([snap1, snap2])
+    expect(first.updated).toEqual([])
+    expect(first.deleted).toEqual([])
+
+    calendar.createEvent.mockClear()
+    const second = syncGoogleCalendar(days, createSettings(), DEFAULT_NOW)
+    expect(calendar.createEvent).not.toHaveBeenCalled()
+    expect(calendar.events.filter((e) => !e.state.deleted)).toHaveLength(2)
+    expect(second).toEqual({ added: [], updated: [], deleted: [] })
+
+    const third = syncGoogleCalendar([], createSettings(), DEFAULT_NOW)
+    expect(calendar.events.filter((e) => !e.state.deleted)).toHaveLength(0)
+    expect(sortById(third.deleted)).toEqual([snap1, snap2])
+    expect(third.added).toEqual([])
+    expect(third.updated).toEqual([])
+  })
+
+  it("D20: 同一 ID の範囲内予定が複数で時間変更のとき1件を更新し余分を削除し整理分の deleted は返さない", () => {
+    const before = createSnapshot({
+      id: 2001,
+      date: "2026-04-20",
+      endTime: { hour: 17, minute: 0 },
+    })
+    const after = createSnapshot({
+      id: 2001,
+      date: "2026-04-20",
+      endTime: { hour: 18, minute: 0 },
+    })
+    const first = createMigratedEvent(before)
+    const duplicate = createMigratedEvent(before)
+    const calendar = createFakeCalendar([first, duplicate])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: after.date,
+          schedules: [
+            createWork({
+              id: after.id,
+              position: after.position,
+              startTime: after.startTime,
+              endTime: after.endTime,
+              restTimes: after.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(calendar.createEvent).not.toHaveBeenCalled()
+    expect(first.deleteEvent).not.toHaveBeenCalled()
+    expect(first.setTime).toHaveBeenCalledTimes(1)
+    expect(parseSnapshotTag(first)).toEqual(after)
+    expect(duplicate.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(changes).toEqual({
+      added: [],
+      updated: [{ before, after, changedFields: ["endTime"] }],
+      deleted: [],
+    })
+  })
+
+  it.each<{
+    label: string
+    order: ("past" | "inRange1" | "inRange2")[]
+  }>([
+    { label: "過去・範囲内1・範囲内2", order: ["past", "inRange1", "inRange2"] },
+    { label: "範囲内1・過去・範囲内2", order: ["inRange1", "past", "inRange2"] },
+    { label: "範囲内1・範囲内2・過去", order: ["inRange1", "inRange2", "past"] },
+  ])(
+    "D21: 重複 ID が消滅し過去にも同 ID がある（$label）とき範囲内全件を削除し deleted は1件で過去分は残す",
+    ({ order }) => {
+      const snapPast = createSnapshot({
+        id: 2101,
+        date: "2026-04-10",
+        position: "過去",
+      })
+      const snapInRange1 = createSnapshot({
+        id: 2101,
+        date: "2026-04-20",
+        position: "ホール",
+      })
+      const snapInRange2 = createSnapshot({
+        id: 2101,
+        date: "2026-04-21",
+        position: "キッチン",
+      })
+      const evMap = {
+        past: createMigratedEvent(snapPast),
+        inRange1: createMigratedEvent(snapInRange1),
+        inRange2: createMigratedEvent(snapInRange2),
+      }
+      const calendar = createFakeCalendar(order.map((k) => evMap[k]))
+      stubCalendarApp({ defaultCalendar: calendar })
+
+      const changes = syncGoogleCalendar([], createSettings(), DEFAULT_NOW)
+
+      expect(evMap.past.deleteEvent).not.toHaveBeenCalled()
+      expect(evMap.inRange1.deleteEvent).toHaveBeenCalledTimes(1)
+      expect(evMap.inRange2.deleteEvent).toHaveBeenCalledTimes(1)
+      expect(changes).toEqual({
+        added: [],
+        updated: [],
+        deleted: [snapInRange1],
+      })
+    },
+  )
+
+  it("D22: managedBy が異なるか欠落し ID や時間が一致しても一切変更せず比較から除外し管理予定を別途作成する", () => {
+    const snap = createSnapshot({ id: 2201, date: "2026-04-20" })
+    const missingManaged = createFakeEvent({
+      title: "手動予定",
+      start: tokyoDateMs("2026-04-20", 9, 0),
+      end: tokyoDateMs("2026-04-20", 17, 0),
       tags: {
-        managedBy: "rakusifu-gcalendar",
-        shiftId: "911",
-        shiftDate: "2026-04-10",
-        fingerprint: "fp",
+        shiftId: "2201",
+        shiftDate: "2026-04-20",
+        shiftSnapshot: JSON.stringify(snap),
       },
     })
-    const dup2SecondInRange = createFakeEvent({
-      title: "後続（範囲内）",
-      start: new Date("2026-04-20T09:00:00+09:00"),
-      end: new Date("2026-04-20T17:00:00+09:00"),
+    const emptyManaged = createFakeEvent({
+      title: "空タグ予定",
+      start: tokyoDateMs("2026-04-20", 9, 0),
+      end: tokyoDateMs("2026-04-20", 17, 0),
       tags: {
-        managedBy: "rakusifu-gcalendar",
-        shiftId: "911",
+        shiftId: "2201",
         shiftDate: "2026-04-20",
-        fingerprint: "fp",
+        shiftSnapshot: JSON.stringify(snap),
+      },
+      missingTagValue: "",
+    })
+    const otherTool = createFakeEvent({
+      title: "別ツール予定",
+      start: tokyoDateMs("2026-04-21", 9, 0),
+      end: tokyoDateMs("2026-04-21", 17, 0),
+      tags: {
+        managedBy: "other-tool",
+        shiftId: "2202",
+        shiftDate: "2026-04-21",
+        shiftSnapshot: JSON.stringify(
+          createSnapshot({ id: 2202, date: "2026-04-21" }),
+        ),
       },
     })
 
     const calendar = createFakeCalendar([
-      dup1First,
-      dup1Second,
-      dup2FirstPast,
-      dup2SecondInRange,
+      missingManaged,
+      emptyManaged,
+      otherTool,
     ])
     stubCalendarApp({ defaultCalendar: calendar })
 
-    syncGoogleCalendar([], createSettings(), DEFAULT_NOW)
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: snap.date,
+          schedules: [
+            createWork({
+              id: snap.id,
+              position: snap.position,
+              startTime: snap.startTime,
+              endTime: snap.endTime,
+              restTimes: snap.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
 
-    expect(dup1First.deleteEvent).toHaveBeenCalledTimes(1)
-    expect(dup1Second.deleteEvent).not.toHaveBeenCalled()
-    expect(dup2FirstPast.deleteEvent).not.toHaveBeenCalled()
-    expect(dup2SecondInRange.deleteEvent).not.toHaveBeenCalled()
+    expectEventUntouched(missingManaged)
+    expectEventUntouched(emptyManaged)
+    expectEventUntouched(otherTool)
+    expect(calendar.createEvent).toHaveBeenCalledTimes(1)
+    expect(changes).toEqual({
+      added: [snap],
+      updated: [],
+      deleted: [],
+    })
+  })
+
+  it("D23: 異なる確定 ID の時間が重なっても各予定を独立して同期する", () => {
+    const calendar = createFakeCalendar()
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const snapA = createSnapshot({
+      id: 2301,
+      date: "2026-04-20",
+      position: "ホール",
+      startTime: { hour: 9, minute: 0 },
+      endTime: { hour: 17, minute: 0 },
+    })
+    const snapB = createSnapshot({
+      id: 2302,
+      date: "2026-04-20",
+      position: "キッチン",
+      startTime: { hour: 12, minute: 0 },
+      endTime: { hour: 18, minute: 0 },
+    })
+
+    const first = syncGoogleCalendar(
+      [
+        {
+          date: "2026-04-20",
+          schedules: [
+            createWork({
+              id: snapA.id,
+              position: snapA.position,
+              startTime: snapA.startTime,
+              endTime: snapA.endTime,
+            }),
+            createWork({
+              id: snapB.id,
+              position: snapB.position,
+              startTime: snapB.startTime,
+              endTime: snapB.endTime,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(calendar.events).toHaveLength(2)
+    expect(sortById(first.added)).toEqual([snapA, snapB])
+
+    const evA = calendar.events.find((e) => e.tags.get("shiftId") === "2301")
+    const evB = calendar.events.find((e) => e.tags.get("shiftId") === "2302")
+    expect(evA).toBeDefined()
+    expect(evB).toBeDefined()
+    if (evA === undefined || evB === undefined) {
+      return
+    }
+    clearEventSpies(evA)
+    clearEventSpies(evB)
+
+    const snapAUpdated = createSnapshot({
+      ...snapA,
+      endTime: { hour: 16, minute: 0 },
+    })
+    const second = syncGoogleCalendar(
+      [
+        {
+          date: "2026-04-20",
+          schedules: [
+            createWork({
+              id: snapAUpdated.id,
+              position: snapAUpdated.position,
+              startTime: snapAUpdated.startTime,
+              endTime: snapAUpdated.endTime,
+            }),
+            createWork({
+              id: snapB.id,
+              position: snapB.position,
+              startTime: snapB.startTime,
+              endTime: snapB.endTime,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(evA.setTime).toHaveBeenCalledTimes(1)
+    expectEventUntouched(evB)
+    expect(second).toEqual({
+      added: [],
+      updated: [
+        { before: snapA, after: snapAUpdated, changedFields: ["endTime"] },
+      ],
+      deleted: [],
+    })
+
+    clearEventSpies(evA)
+    clearEventSpies(evB)
+
+    const third = syncGoogleCalendar(
+      [
+        {
+          date: "2026-04-20",
+          schedules: [
+            createWork({
+              id: snapAUpdated.id,
+              position: snapAUpdated.position,
+              startTime: snapAUpdated.startTime,
+              endTime: snapAUpdated.endTime,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expectEventUntouched(evA)
+    expect(evB.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(third).toEqual({
+      added: [],
+      updated: [],
+      deleted: [snapB],
+    })
+  })
+
+  it("D24: 旧四タグのみで勤務が不変のとき fingerprint 一致時も shiftSnapshot を補完し表示設定のみ変更でも差分なし", () => {
+    const snap = createSnapshot({
+      id: 2401,
+      date: "2026-04-20",
+      position: "ホール",
+      restTimes: [
+        {
+          startTime: { hour: 12, minute: 0 },
+          endTime: { hour: 12, minute: 30 },
+        },
+      ],
+    })
+    const settings = createSettings()
+    const legacySame = createLegacyEvent(snap, settings)
+    const calendar1 = createFakeCalendar([legacySame])
+    stubCalendarApp({ defaultCalendar: calendar1 })
+
+    const days: DailySchedule[] = [
+      {
+        date: snap.date,
+        schedules: [
+          createWork({
+            id: snap.id,
+            position: snap.position,
+            startTime: snap.startTime,
+            endTime: snap.endTime,
+            restTimes: snap.restTimes,
+          }),
+        ],
+      },
+    ]
+
+    const changes1 = syncGoogleCalendar(days, settings, DEFAULT_NOW)
+    expect(calendar1.createEvent).not.toHaveBeenCalled()
+    expect(legacySame.deleteEvent).not.toHaveBeenCalled()
+    expect(legacySame.setTime).not.toHaveBeenCalled()
+    expect(legacySame.setTitle).not.toHaveBeenCalled()
+    expect(legacySame.setDescription).not.toHaveBeenCalled()
+    expect(parseSnapshotTag(legacySame)).toEqual(snap)
+    expect(changes1).toEqual({ added: [], updated: [], deleted: [] })
+
+    clearEventSpies(legacySame)
+    const changes1Again = syncGoogleCalendar(days, settings, DEFAULT_NOW)
+    expectEventUntouched(legacySame)
+    expect(changes1Again).toEqual({ added: [], updated: [], deleted: [] })
+
+    const legacyDisplayChange = createLegacyEvent(snap, settings)
+    const calendar2 = createFakeCalendar([legacyDisplayChange])
+    stubCalendarApp({ defaultCalendar: calendar2 })
+
+    const changes2 = syncGoogleCalendar(
+      days,
+      createSettings({
+        title: "バイト",
+        color: "11",
+        showManagedLabel: false,
+      }),
+      DEFAULT_NOW,
+    )
+    expect(calendar2.createEvent).not.toHaveBeenCalled()
+    expect(legacyDisplayChange.setTitle).toHaveBeenCalledTimes(1)
+    expect(parseSnapshotTag(legacyDisplayChange)).toEqual(snap)
+    expect(changes2).toEqual({ added: [], updated: [], deleted: [] })
+  })
+
+  it("D25: 旧四タグのみで変更または消滅したとき旧説明と日時から休憩・ポジション・24時以降も復元し残す予定は移行する", () => {
+    const oldUpdated = createSnapshot({
+      id: 2501,
+      date: "2026-04-20",
+      position: "ホール",
+      startTime: { hour: 22, minute: 30 },
+      endTime: { hour: 26, minute: 15 },
+      restTimes: [
+        {
+          startTime: { hour: 23, minute: 0 },
+          endTime: { hour: 23, minute: 15 },
+        },
+        {
+          startTime: { hour: 24, minute: 30 },
+          endTime: { hour: 25, minute: 0 },
+        },
+      ],
+    })
+    const newUpdated = createSnapshot({
+      id: 2501,
+      date: "2026-04-20",
+      position: "キッチン",
+      startTime: { hour: 22, minute: 30 },
+      endTime: { hour: 27, minute: 0 },
+      restTimes: [
+        {
+          startTime: { hour: 24, minute: 30 },
+          endTime: { hour: 25, minute: 0 },
+        },
+      ],
+    })
+    const oldDeletedLate = createSnapshot({
+      id: 2502,
+      date: "2026-04-21",
+      position: "夜勤",
+      startTime: { hour: 24, minute: 30 },
+      endTime: { hour: 27, minute: 0 },
+      restTimes: [
+        {
+          startTime: { hour: 25, minute: 0 },
+          endTime: { hour: 25, minute: 30 },
+        },
+      ],
+    })
+    const oldDeletedPlain = createSnapshot({
+      id: 2503,
+      date: "2026-04-22",
+      position: null,
+      startTime: { hour: 9, minute: 0 },
+      endTime: { hour: 17, minute: 0 },
+      restTimes: [],
+    })
+
+    const legacyUpdated = createLegacyEvent(
+      oldUpdated,
+      createSettings({ managedLabel: "旧カスタムラベル" }),
+    )
+    const legacyDeletedLate = createLegacyEvent(oldDeletedLate)
+    const legacyDeletedPlain = createLegacyEvent(
+      oldDeletedPlain,
+      createSettings({ showManagedLabel: false }),
+    )
+
+    const calendar = createFakeCalendar([
+      legacyUpdated,
+      legacyDeletedLate,
+      legacyDeletedPlain,
+    ])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: newUpdated.date,
+          schedules: [
+            createWork({
+              id: newUpdated.id,
+              position: newUpdated.position,
+              startTime: newUpdated.startTime,
+              endTime: newUpdated.endTime,
+              restTimes: newUpdated.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(legacyUpdated.deleteEvent).not.toHaveBeenCalled()
+    expect(parseSnapshotTag(legacyUpdated)).toEqual(newUpdated)
+    expect(legacyDeletedLate.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(legacyDeletedPlain.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(changes.added).toEqual([])
+    expect(changes.updated).toEqual([
+      {
+        before: oldUpdated,
+        after: newUpdated,
+        changedFields: ["endTime", "position", "restTimes"],
+      },
+    ])
+    expect(sortById(changes.deleted)).toEqual([oldDeletedLate, oldDeletedPlain])
+  })
+
+  it("D30: 指定カレンダーなしまたは同期 API の例外を伝播する", () => {
+    stubCalendarApp({
+      defaultCalendar: null,
+      calendarsById: { "missing@example.com": null },
+    })
+
+    expect(() =>
+      syncGoogleCalendar(
+        [],
+        createSettings({ calendarId: "missing@example.com" }),
+        DEFAULT_NOW,
+      ),
+    ).toThrow()
+
+    const failingGetEventsCal = createFakeCalendar()
+    failingGetEventsCal.getEvents.mockImplementation(() => {
+      throw new Error("getEvents 失敗")
+    })
+    stubCalendarApp({ defaultCalendar: failingGetEventsCal })
+    expect(() =>
+      syncGoogleCalendar([], createSettings(), DEFAULT_NOW),
+    ).toThrow("getEvents 失敗")
+
+    const existing = createMigratedEvent(
+      createSnapshot({ id: 3001, date: "2026-04-20" }),
+    )
+    existing.deleteEvent.mockImplementation(() => {
+      throw new Error("deleteEvent 失敗")
+    })
+    const failingDeleteCal = createFakeCalendar([existing])
+    stubCalendarApp({ defaultCalendar: failingDeleteCal })
+    expect(() =>
+      syncGoogleCalendar([], createSettings(), DEFAULT_NOW),
+    ).toThrow("deleteEvent 失敗")
+  })
+
+  it("D33: 同一 ID が過去から対象期間内へ移動すると既存予定を移動し updated を1件返す", () => {
+    const before = createSnapshot({ id: 3301, date: "2026-04-10" })
+    const after = createSnapshot({ id: 3301, date: "2026-04-20" })
+    const existing = createMigratedEvent(before)
+    const calendar = createFakeCalendar([existing])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: after.date,
+          schedules: [
+            createWork({
+              id: after.id,
+              position: after.position,
+              startTime: after.startTime,
+              endTime: after.endTime,
+              restTimes: after.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(calendar.createEvent).not.toHaveBeenCalled()
+    expect(existing.deleteEvent).not.toHaveBeenCalled()
+    expect(existing.tags.get("shiftDate")).toBe("2026-04-20")
+    expect(parseSnapshotTag(existing)).toEqual(after)
+    expect(changes).toEqual({
+      added: [],
+      updated: [{ before, after, changedFields: ["date"] }],
+      deleted: [],
+    })
+  })
+
+  it("D34: 同一 ID が対象期間内から過去へ移動すると既存予定を移動し updated を1件返す", () => {
+    const before = createSnapshot({ id: 3401, date: "2026-04-20" })
+    const after = createSnapshot({ id: 3401, date: "2026-04-10" })
+    const existing = createMigratedEvent(before)
+    const calendar = createFakeCalendar([existing])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: after.date,
+          schedules: [
+            createWork({
+              id: after.id,
+              position: after.position,
+              startTime: after.startTime,
+              endTime: after.endTime,
+              restTimes: after.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(calendar.createEvent).not.toHaveBeenCalled()
+    expect(existing.deleteEvent).not.toHaveBeenCalled()
+    expect(existing.tags.get("shiftDate")).toBe("2026-04-10")
+    expect(parseSnapshotTag(existing)).toEqual(after)
+    expect(changes).toEqual({
+      added: [],
+      updated: [{ before, after, changedFields: ["date"] }],
+      deleted: [],
+    })
+  })
+
+  it("D35: 同一 ID で過去・期間内A・期間内B の順に返るとき A を代表とし余分な B を削除して過去分は残す", () => {
+    const snapPast = createSnapshot({
+      id: 3501,
+      date: "2026-04-10",
+      position: "過去",
+      startTime: { hour: 8, minute: 0 },
+      endTime: { hour: 12, minute: 0 },
+    })
+    const snapA = createSnapshot({
+      id: 3501,
+      date: "2026-04-20",
+      position: "ホール",
+      startTime: { hour: 10, minute: 0 },
+      endTime: { hour: 15, minute: 0 },
+    })
+    const snapB = createSnapshot({
+      id: 3501,
+      date: "2026-04-22",
+      position: "キッチン",
+      startTime: { hour: 14, minute: 0 },
+      endTime: { hour: 18, minute: 0 },
+    })
+
+    // 変更時: before は A、余分な B は削除、過去は残す
+    const afterFromA = createSnapshot({
+      ...snapA,
+      endTime: { hour: 16, minute: 0 },
+    })
+    const evPast1 = createMigratedEvent(snapPast)
+    const evA1 = createMigratedEvent(snapA)
+    const evB1 = createMigratedEvent(snapB)
+    const cal1 = createFakeCalendar([evPast1, evA1, evB1])
+    stubCalendarApp({ defaultCalendar: cal1 })
+
+    const updatedChanges = syncGoogleCalendar(
+      [
+        {
+          date: afterFromA.date,
+          schedules: [
+            createWork({
+              id: afterFromA.id,
+              position: afterFromA.position,
+              startTime: afterFromA.startTime,
+              endTime: afterFromA.endTime,
+              restTimes: afterFromA.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+    expectEventUntouched(evPast1)
+    expect(evA1.deleteEvent).not.toHaveBeenCalled()
+    expect(evA1.setTime).toHaveBeenCalledTimes(1)
+    expect(evB1.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(updatedChanges).toEqual({
+      added: [],
+      updated: [
+        { before: snapA, after: afterFromA, changedFields: ["endTime"] },
+      ],
+      deleted: [],
+    })
+
+    // 今回が A と同じ: 差分なし、B は削除、過去は残す
+    const evPast2 = createMigratedEvent(snapPast)
+    const evA2 = createMigratedEvent(snapA)
+    const evB2 = createMigratedEvent(snapB)
+    const cal2 = createFakeCalendar([evPast2, evA2, evB2])
+    stubCalendarApp({ defaultCalendar: cal2 })
+
+    const sameChanges = syncGoogleCalendar(
+      [
+        {
+          date: snapA.date,
+          schedules: [
+            createWork({
+              id: snapA.id,
+              position: snapA.position,
+              startTime: snapA.startTime,
+              endTime: snapA.endTime,
+              restTimes: snapA.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+    expectEventUntouched(evPast2)
+    expect(evA2.deleteEvent).not.toHaveBeenCalled()
+    expect(evB2.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(sameChanges).toEqual({ added: [], updated: [], deleted: [] })
+
+    // 消滅時: deleted は A、A・B を削除、過去は残す
+    const evPast3 = createMigratedEvent(snapPast)
+    const evA3 = createMigratedEvent(snapA)
+    const evB3 = createMigratedEvent(snapB)
+    const cal3 = createFakeCalendar([evPast3, evA3, evB3])
+    stubCalendarApp({ defaultCalendar: cal3 })
+
+    const deletedChanges = syncGoogleCalendar([], createSettings(), DEFAULT_NOW)
+    expectEventUntouched(evPast3)
+    expect(evA3.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(evB3.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(deletedChanges).toEqual({
+      added: [],
+      updated: [],
+      deleted: [snapA],
+    })
+  })
+
+  it("D36: 同一 ID の履歴がすべて期間外で今回が期間内のとき返却順の先頭を before として変更を1件報告し他の期間外予定は削除しない", () => {
+    const firstPast = createSnapshot({
+      id: 3601,
+      date: "2026-04-05",
+      position: "早番",
+      startTime: { hour: 9, minute: 0 },
+      endTime: { hour: 13, minute: 0 },
+    })
+    const secondPast = createSnapshot({
+      id: 3601,
+      date: "2026-04-10",
+      position: "遅番",
+      startTime: { hour: 13, minute: 0 },
+      endTime: { hour: 17, minute: 0 },
+    })
+    const afterInRange = createSnapshot({
+      id: 3601,
+      date: "2026-04-25",
+      position: "早番",
+      startTime: { hour: 9, minute: 0 },
+      endTime: { hour: 13, minute: 0 },
+    })
+
+    const evFirst = createMigratedEvent(firstPast)
+    const evSecond = createMigratedEvent(secondPast)
+    const calendar = createFakeCalendar([evFirst, evSecond])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: afterInRange.date,
+          schedules: [
+            createWork({
+              id: afterInRange.id,
+              position: afterInRange.position,
+              startTime: afterInRange.startTime,
+              endTime: afterInRange.endTime,
+              restTimes: afterInRange.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(calendar.createEvent).not.toHaveBeenCalled()
+    expect(evFirst.deleteEvent).not.toHaveBeenCalled()
+    expect(evFirst.tags.get("shiftDate")).toBe("2026-04-25")
+    expect(parseSnapshotTag(evFirst)).toEqual(afterInRange)
+    expectEventUntouched(evSecond)
+    expect(changes).toEqual({
+      added: [],
+      updated: [
+        { before: firstPast, after: afterInRange, changedFields: ["date"] },
+      ],
+      deleted: [],
+    })
+  })
+
+  it("D37: 異なる休憩二区間の順序だけが逆転したとき説明とタグを更新し changedFields は restTimes のみで各入力順を保持する", () => {
+    const restA = {
+      startTime: { hour: 12, minute: 0 },
+      endTime: { hour: 12, minute: 30 },
+    }
+    const restB = {
+      startTime: { hour: 15, minute: 0 },
+      endTime: { hour: 15, minute: 15 },
+    }
+    const before = createSnapshot({ id: 3701, restTimes: [restA, restB] })
+    const after = createSnapshot({ id: 3701, restTimes: [restB, restA] })
+    const existing = createMigratedEvent(before)
+    const calendar = createFakeCalendar([existing])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar(
+      [
+        {
+          date: after.date,
+          schedules: [
+            createWork({
+              id: after.id,
+              position: after.position,
+              startTime: after.startTime,
+              endTime: after.endTime,
+              restTimes: after.restTimes,
+            }),
+          ],
+        },
+      ],
+      createSettings(),
+      DEFAULT_NOW,
+    )
+
+    expect(existing.setDescription).toHaveBeenCalledTimes(1)
+    expect(existing.state.description).toContain("休憩: 15:00-15:15, 12:00-12:30")
+    expect(parseSnapshotTag(existing)).toEqual(after)
+    expect(changes).toEqual({
+      added: [],
+      updated: [{ before, after, changedFields: ["restTimes"] }],
+      deleted: [],
+    })
+    expect(changes.updated[0]?.before.restTimes).toEqual([restA, restB])
+    expect(changes.updated[0]?.after.restTimes).toEqual([restB, restA])
+  })
+
+  it("D38: 検索終端は endDate の 48 時ちょうどで 47:59 開始は検索に含み翌々日 0 時開始は含まない", () => {
+    const at4759 = createSnapshot({
+      id: 3801,
+      date: "2026-05-31",
+      startTime: { hour: 47, minute: 59 },
+      endTime: { hour: 48, minute: 30 },
+    })
+    const at4800 = createSnapshot({
+      id: 3802,
+      date: "2026-05-31",
+      startTime: { hour: 48, minute: 0 },
+      endTime: { hour: 49, minute: 0 },
+    })
+    const ev4759 = createMigratedEvent(at4759)
+    const ev4800 = createMigratedEvent(at4800)
+    const calendar = createFakeCalendar([ev4759, ev4800])
+    stubCalendarApp({ defaultCalendar: calendar })
+
+    const changes = syncGoogleCalendar([], createSettings(), DEFAULT_NOW)
+
+    const getEventsCall = calendar.getEvents.mock.calls[0]
+    expect(getEventsCall?.[0]?.getTime()).toBe(
+      Date.parse("2026-03-31T15:00:00Z"),
+    )
+    expect(getEventsCall?.[1]?.getTime()).toBe(
+      Date.parse("2026-06-01T15:00:00Z"),
+    )
+    expect(ev4759.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(ev4800.deleteEvent).not.toHaveBeenCalled()
+    expect(changes).toEqual({
+      added: [],
+      updated: [],
+      deleted: [at4759],
+    })
   })
 })

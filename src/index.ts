@@ -1,6 +1,7 @@
 import { getSchedules } from "./rakushifu"
 import { syncGoogleCalendar } from "./googleCalendar"
 import { loadSettings } from "./settings"
+import type { ShiftChanges } from "./shiftChanges"
 
 export type DailySchedule = {
   date: string
@@ -23,7 +24,7 @@ type Time = {
   minute: number
 }
 
-export function main(): DailySchedule[] {
+export function main(): { days: DailySchedule[]; changes: ShiftChanges } {
   const lock = LockService.getScriptLock()
   if (!lock.tryLock(1000)) throw new Error("同期ロックを取得できません")
 
@@ -31,8 +32,8 @@ export function main(): DailySchedule[] {
     const now = new Date(Date.now())
     const { rakushifu, calendar } = loadSettings()
     const days = getSchedules(rakushifu, now)
-    syncGoogleCalendar(days, calendar, now)
-    return days
+    const changes = syncGoogleCalendar(days, calendar, now)
+    return { days, changes }
   } finally {
     lock.releaseLock()
   }
