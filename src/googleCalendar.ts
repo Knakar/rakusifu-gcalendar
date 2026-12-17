@@ -2,7 +2,7 @@ import type { DailySchedule, WorkSchedule } from "./index"
 import { eventColors, managedBy } from "./settings"
 import type { CalendarSettings } from "./settings"
 import { getTokyoRange, tokyoDateTime } from "./tokyoDate"
-import { detectShiftChanges } from "./shiftChanges"
+import { detectShiftChanges, shiftKey } from "./shiftChanges"
 import type { ShiftChanges, ShiftSnapshot } from "./shiftChanges"
 
 function formatTime({ hour, minute }: WorkSchedule["startTime"]): string {
@@ -59,7 +59,11 @@ export function syncGoogleCalendar(days: DailySchedule[], settings: CalendarSett
 
   const { today, startDate, endDate } = getTokyoRange(now)
   const events = calendar.getEvents(tokyoDateTime(startDate), tokyoDateTime(endDate, 48))
-  const managedEvents = new Map<number, { event: GoogleAppsScript.Calendar.CalendarEvent; date: string }[]>()
+  const managedEvents = new Map<string, {
+    id: number
+    date: string
+    events: [GoogleAppsScript.Calendar.CalendarEvent, ...GoogleAppsScript.Calendar.CalendarEvent[]]
+  }>()
   const inRange = (date: string) => today <= date && date <= endDate
   for (const event of events) {
     if (event.getTag("managedBy") !== managedBy) continue
@@ -69,21 +73,18 @@ export function syncGoogleCalendar(days: DailySchedule[], settings: CalendarSett
     if (!idTag || !Number.isFinite(id) || String(id) !== idTag || !date ||
         !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
         new Date(date).toISOString().slice(0, 10) !== date) continue
-    const group = managedEvents.get(id) ?? []
-    group.push({ event, date })
-    managedEvents.set(id, group)
+    const key = shiftKey(id, date)
+    const group = managedEvents.get(key)
+    if (group) group.events.push(event)
+    else managedEvents.set(key, { id, date, events: [event] })
   }
 
-  const representatives = new Map<number, GoogleAppsScript.Calendar.CalendarEvent>()
-  const previous = new Map<number, ShiftSnapshot>()
+  const previous = new Map<string, ShiftSnapshot>()
   const current = days.flatMap(({ date, schedules }) => schedules.map(shift => ({ ...shift, date })))
-  const confirmedIds = new Set(current.map(shift => shift.id))
-  for (const [id, group] of managedEvents) {
-    const representative = group.find(({ date }) => inRange(date)) ?? group[0]
-    if (!representative) continue
-    representatives.set(id, representative.event)
-    const snapshot = readSnapshot(representative.event, id, representative.date)
-    if (snapshot) previous.set(id, snapshot)
+  const confirmedKeys = new Set(current.map(shift => shiftKey(shift.id, shift.date)))
+  for (const [key, { id, date, events: [representative] }] of managedEvents) {
+    const snapshot = readSnapshot(representative, id, date)
+    if (snapshot) previous.set(key, snapshot)
   }
   const changes = detectShiftChanges(Array.from(previous.values()), current, today, endDate)
 
@@ -109,9 +110,10 @@ export function syncGoogleCalendar(days: DailySchedule[], settings: CalendarSett
       reminders?.map(({ method, minutes }) => [method, minutes]) ?? null,
     ])
 
-    const existing = representatives.get(id)
+    const key = shiftKey(id, date)
+    const existing = managedEvents.get(key)?.events[0]
     if (existing?.getTag("fingerprint") === fingerprint) {
-      const before = previous.get(id)
+      const before = previous.get(key)
       if (!existing.getTag("shiftSnapshot") || !before ||
           detectShiftChanges([before], [shift], date, date).updated.length) {
         existing.setTag("shiftSnapshot", JSON.stringify(shift))
@@ -144,11 +146,9 @@ export function syncGoogleCalendar(days: DailySchedule[], settings: CalendarSett
     event.setTag("shiftSnapshot", JSON.stringify(shift))
   }
 
-  for (const [id, group] of managedEvents) {
-    const retained = confirmedIds.has(id) ? representatives.get(id) : undefined
-    for (const { event, date } of group) {
-      if (event !== retained && inRange(date)) event.deleteEvent()
-    }
+  for (const [key, { date, events: group }] of managedEvents) {
+    if (!inRange(date)) continue
+    for (const event of group.slice(confirmedKeys.has(key) ? 1 : 0)) event.deleteEvent()
   }
   return changes
 }

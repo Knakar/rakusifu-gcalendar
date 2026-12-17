@@ -1644,3 +1644,263 @@ describe("main 変更検知", () => {
     expect(apiErrEnv.releaseLock).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("main 同日変更と別日移動の回帰確認", () => {
+  it("E03: main でロック取得失敗のとき「同期ロックを取得できません」で例外を送出し設定取得・通信・同期・解放を行わない", () => {
+    const {
+      tryLock,
+      releaseLock,
+      createHtmlOutputFromFile,
+      fetch,
+      getDefaultCalendar,
+      getCalendarById,
+    } = setupGasGlobals(createEmptySuccessResponses(), {
+      tryLockResult: false,
+    })
+
+    expect(() => main()).toThrow("同期ロックを取得できません")
+    expect(tryLock).toHaveBeenCalledTimes(1)
+    expect(tryLock).toHaveBeenCalledWith(1000)
+    expect(createHtmlOutputFromFile).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(getDefaultCalendar).not.toHaveBeenCalled()
+    expect(getCalendarById).not.toHaveBeenCalled()
+    expect(releaseLock).not.toHaveBeenCalled()
+  })
+
+  it.each<{
+    label: string
+    settingsText?: string
+    responses: () => ReturnType<typeof createResponse>[]
+  }>([
+    {
+      label: "設定読込失敗",
+      settingsText: "{broken-json",
+      responses: () => createEmptySuccessResponses(),
+    },
+    {
+      label: "認証失敗（サインイン401）",
+      responses: () => [createResponse(401)],
+    },
+    {
+      label: "認証失敗（サインイン画面リダイレクト）",
+      responses: () => [
+        createResponse(201),
+        createResponse(302, { headers: { Location: "/users/sign_in" } }),
+      ],
+    },
+    {
+      label: "勤務取得失敗（500）",
+      responses: () => [
+        createResponse(201),
+        createResponse(302, { headers: { Location: "/home" } }),
+        createResponse(200, { body: EMPTY_COMPANY_JSON }),
+        createResponse(500),
+      ],
+    },
+    {
+      label: "解析失敗（勤務応答が不正 JSON）",
+      responses: () => [
+        createResponse(201),
+        createResponse(302, { headers: { Location: "/home" } }),
+        createResponse(200, { body: EMPTY_COMPANY_JSON }),
+        createResponse(200, { body: "{invalid-schedules" }),
+      ],
+    },
+  ])(
+    "E04: ロック取得後に $label のとき同期せず例外を伝播し既存予定を削除せずロック解放する",
+    ({ settingsText, responses }) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date("2026-04-15T12:00:00+09:00"))
+      const existing = createFakeEvent({
+        title: "シフト",
+        start: new Date("2026-04-20T09:00:00+09:00"),
+        end: new Date("2026-04-20T17:00:00+09:00"),
+        tags: {
+          managedBy: "rakusifu-gcalendar",
+          shiftId: "40401",
+          shiftDate: "2026-04-20",
+          fingerprint: "fp",
+        },
+      })
+      const env = setupGasGlobals(
+        responses(),
+        settingsText !== undefined
+          ? { settingsText, calendar: createFakeCalendar([existing]) }
+          : { calendar: createFakeCalendar([existing]) },
+      )
+
+      expect(() => main()).toThrow()
+      expect(env.releaseLock).toHaveBeenCalledTimes(1)
+      expect(env.getDefaultCalendar).not.toHaveBeenCalled()
+      expect(env.getCalendarById).not.toHaveBeenCalled()
+      expect(existing.deleteEvent).not.toHaveBeenCalled()
+    },
+  )
+
+  it("E05: ロック取得後の同期成功時は days と changes（同日更新と別日移動を含む）を返し、同期中の例外時は例外を伝播し、いずれもロック解放する", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-04-15T12:00:00+09:00"))
+    const calendar = createFakeCalendar()
+    const genres = [{ id: 1, name: "ホール" }]
+
+    const firstEnv = setupGasGlobals(
+      createShiftResponses(genres, [
+        {
+          id: 40501,
+          date: "2026-04-20",
+          attending_genre_id: 1,
+          start_hour: 9,
+          start_minute: 0,
+          end_hour: 17,
+          end_minute: 0,
+          rest_times: [],
+        },
+        {
+          id: 40502,
+          date: "2026-04-21",
+          attending_genre_id: 1,
+          start_hour: 10,
+          start_minute: 0,
+          end_hour: 18,
+          end_minute: 0,
+          rest_times: [],
+        },
+      ]),
+      { calendar },
+    )
+    main()
+    expect(firstEnv.releaseLock).toHaveBeenCalledTimes(1)
+
+    const movedOldEvent = calendar.events[1]
+    expect(movedOldEvent).toBeDefined()
+    movedOldEvent?.setTime.mockClear()
+
+    const secondEnv = setupGasGlobals(
+      createShiftResponses(genres, [
+        {
+          id: 40501,
+          date: "2026-04-20",
+          attending_genre_id: 1,
+          start_hour: 9,
+          start_minute: 0,
+          end_hour: 18,
+          end_minute: 0,
+          rest_times: [],
+        },
+        {
+          id: 40502,
+          date: "2026-04-25",
+          attending_genre_id: 1,
+          start_hour: 10,
+          start_minute: 0,
+          end_hour: 18,
+          end_minute: 0,
+          rest_times: [],
+        },
+      ]),
+      { calendar },
+    )
+    const result = main()
+
+    expect(secondEnv.releaseLock).toHaveBeenCalledTimes(1)
+    expect(movedOldEvent?.setTime).not.toHaveBeenCalled()
+    expect(movedOldEvent?.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(result).toEqual({
+      days: [
+        {
+          date: "2026-04-20",
+          schedules: [
+            {
+              id: 40501,
+              position: "ホール",
+              startTime: { hour: 9, minute: 0 },
+              endTime: { hour: 18, minute: 0 },
+              restTimes: [],
+            },
+          ],
+        },
+        {
+          date: "2026-04-25",
+          schedules: [
+            {
+              id: 40502,
+              position: "ホール",
+              startTime: { hour: 10, minute: 0 },
+              endTime: { hour: 18, minute: 0 },
+              restTimes: [],
+            },
+          ],
+        },
+      ],
+      changes: {
+        added: [
+          {
+            id: 40502,
+            date: "2026-04-25",
+            position: "ホール",
+            startTime: { hour: 10, minute: 0 },
+            endTime: { hour: 18, minute: 0 },
+            restTimes: [],
+          },
+        ],
+        updated: [
+          {
+            before: {
+              id: 40501,
+              date: "2026-04-20",
+              position: "ホール",
+              startTime: { hour: 9, minute: 0 },
+              endTime: { hour: 17, minute: 0 },
+              restTimes: [],
+            },
+            after: {
+              id: 40501,
+              date: "2026-04-20",
+              position: "ホール",
+              startTime: { hour: 9, minute: 0 },
+              endTime: { hour: 18, minute: 0 },
+              restTimes: [],
+            },
+            changedFields: ["endTime"],
+          },
+        ],
+        deleted: [
+          {
+            id: 40502,
+            date: "2026-04-21",
+            position: "ホール",
+            startTime: { hour: 10, minute: 0 },
+            endTime: { hour: 18, minute: 0 },
+            restTimes: [],
+          },
+        ],
+      },
+    })
+
+    // 同期中の例外でもロック解放
+    const syncErrEnv = setupGasGlobals(
+      createShiftResponses(genres, [
+        {
+          id: 40503,
+          date: "2026-04-20",
+          attending_genre_id: 1,
+          start_hour: 9,
+          start_minute: 0,
+          end_hour: 17,
+          end_minute: 0,
+          rest_times: [],
+        },
+      ]),
+      { calendar: createFakeCalendar([], { createEventThrows: true }) },
+    )
+    expect(() => main()).toThrow("カレンダー書き込み失敗")
+    expect(syncErrEnv.releaseLock).toHaveBeenCalledTimes(1)
+
+    const missingCalEnv = setupGasGlobals(createEmptySuccessResponses(), {
+      calendar: null,
+    })
+    expect(() => main()).toThrow("対象のカレンダーが見つかりません")
+    expect(missingCalEnv.releaseLock).toHaveBeenCalledTimes(1)
+  })
+})
