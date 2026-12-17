@@ -343,8 +343,23 @@ describe("main", () => {
     setupGasGlobals(createSuccessResponses())
     const fromMain = main()
 
-    expect(fromMain).toEqual(expected)
-    expect(fromMain).toEqual(fromGetSchedules)
+    expect(fromMain.days).toEqual(expected)
+    expect(fromMain.days).toEqual(fromGetSchedules)
+    expect(fromMain.changes.updated).toEqual([])
+    expect(fromMain.changes.deleted).toEqual([])
+    expect(
+      fromMain.changes.added.slice().sort((a, b) => a.id - b.id),
+    ).toEqual([
+      { date: "2026-04-20", ...expectedWork },
+      {
+        date: "2026-04-21",
+        id: 7002,
+        position: "キッチン",
+        startTime: { hour: 11, minute: 0 },
+        endTime: { hour: 15, minute: 0 },
+        restTimes: [],
+      },
+    ])
   })
 
   it("main は取得時の例外を呼び出し元へ伝える", () => {
@@ -406,11 +421,25 @@ describe("main", () => {
     expect(createHtmlOutputFromFile).toHaveBeenCalledTimes(1)
     expect(releaseLock).toHaveBeenCalledTimes(1)
     expect(defaultCalendar?.events).toHaveLength(1)
-    expect(result).toEqual([
-      {
-        date: "2026-04-15",
-        schedules: [
+    expect(result).toEqual({
+      days: [
+        {
+          date: "2026-04-15",
+          schedules: [
+            {
+              id: 101,
+              position: "受付",
+              startTime: { hour: 9, minute: 0 },
+              endTime: { hour: 13, minute: 0 },
+              restTimes: [],
+            },
+          ],
+        },
+      ],
+      changes: {
+        added: [
           {
+            date: "2026-04-15",
             id: 101,
             position: "受付",
             startTime: { hour: 9, minute: 0 },
@@ -418,8 +447,10 @@ describe("main", () => {
             restTimes: [],
           },
         ],
+        updated: [],
+        deleted: [],
       },
-    ])
+    })
     expect(trace).toEqual([
       "tryLock",
       "loadSettings",
@@ -736,7 +767,7 @@ describe("main", () => {
 
     const result = main()
 
-    expect(result).toEqual([
+    expect(result.days).toEqual([
       {
         date: "2026-04-20",
         schedules: [
@@ -781,6 +812,11 @@ describe("main", () => {
         ],
       },
     ])
+    expect(
+      result.changes.added.map((s) => s.id).sort((a, b) => a - b),
+    ).toEqual([501, 502, 503, 504])
+    expect(result.changes.updated).toEqual([])
+    expect(result.changes.deleted).toEqual([])
 
     expect(defaultCalendar?.events.map((e) => e.tags.get("shiftId"))).toEqual([
       "501",
@@ -797,7 +833,7 @@ describe("main", () => {
       startDate: "2026-04-01",
       endDate: "2026-05-31",
       eventsStartUtc: "2026-03-31T15:00:00Z",
-      eventsEndUtc: "2026-05-31T15:00:00Z",
+      eventsEndUtc: "2026-06-01T15:00:00Z",
       protectedDate: "2026-03-31",
       protectedTimeStart: "2026-03-31T22:00:00+09:00",
       protectedTimeEnd: "2026-04-01T02:00:00+09:00",
@@ -810,7 +846,7 @@ describe("main", () => {
       startDate: "2027-01-01",
       endDate: "2027-02-28",
       eventsStartUtc: "2026-12-31T15:00:00Z",
-      eventsEndUtc: "2027-02-28T15:00:00Z",
+      eventsEndUtc: "2027-03-01T15:00:00Z",
       protectedDate: "2026-12-31",
       protectedTimeStart: "2026-12-31T22:00:00+09:00",
       protectedTimeEnd: "2027-01-01T02:00:00+09:00",
@@ -823,7 +859,7 @@ describe("main", () => {
       startDate: "2026-12-01",
       endDate: "2027-01-31",
       eventsStartUtc: "2026-11-30T15:00:00Z",
-      eventsEndUtc: "2027-01-31T15:00:00Z",
+      eventsEndUtc: "2027-02-01T15:00:00Z",
       protectedDate: "2026-12-30",
       protectedTimeStart: "2026-12-30T09:00:00+09:00",
       protectedTimeEnd: "2026-12-30T17:00:00+09:00",
@@ -836,7 +872,7 @@ describe("main", () => {
       startDate: "2024-01-01",
       endDate: "2024-02-29",
       eventsStartUtc: "2023-12-31T15:00:00Z",
-      eventsEndUtc: "2024-02-29T15:00:00Z",
+      eventsEndUtc: "2024-03-01T15:00:00Z",
       protectedDate: "2024-01-14",
       protectedTimeStart: "2024-01-14T09:00:00+09:00",
       protectedTimeEnd: "2024-01-14T17:00:00+09:00",
@@ -952,8 +988,659 @@ describe("main", () => {
       Date.parse("2026-02-28T15:00:00Z"),
     )
     expect(getEventsCall?.[1]?.getTime()).toBe(
-      Date.parse("2026-04-30T15:00:00Z"),
+      Date.parse("2026-05-01T15:00:00Z"),
     )
     expect(march31Event.deleteEvent).toHaveBeenCalledTimes(1)
+  })
+})
+
+function createShiftResponses(
+  genres: { id: number; name: string }[],
+  schedules: Record<string, unknown>[],
+) {
+  return [
+    createResponse(201, {
+      headers: { "Set-Cookie": "shared=abc; Domain=.rakushifu.com; Path=/" },
+    }),
+    createResponse(302, {
+      headers: { Location: "/home", "Set-Cookie": "sid=fake; Path=/" },
+    }),
+    createResponse(200, { body: JSON.stringify({ genres }) }),
+    createResponse(200, {
+      body: JSON.stringify({ user_submit_terms: [{ schedules }] }),
+    }),
+  ]
+}
+
+function assertJsonSafe(value: unknown) {
+  expect(value).not.toBeUndefined()
+  expect(typeof value).not.toBe("function")
+  expect(value instanceof Date).toBe(false)
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      assertJsonSafe(item)
+    }
+  } else if (value !== null && typeof value === "object") {
+    for (const entry of Object.values(value)) {
+      assertJsonSafe(entry)
+    }
+  }
+}
+
+describe("main 変更検知", () => {
+  it("D11: 確定一覧が空応答のとき範囲内の既存予定を削除し changes.deleted に削除前の全項目を返す", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-04-15T12:00:00+09:00"))
+    const calendar = createFakeCalendar()
+
+    setupGasGlobals(
+      createShiftResponses(
+        [{ id: 1, name: "ホール" }],
+        [
+          {
+            id: 1101,
+            date: "2026-04-20",
+            attending_genre_id: 1,
+            start_hour: 9,
+            start_minute: 0,
+            end_hour: 17,
+            end_minute: 0,
+            rest_times: [
+              {
+                start_hour: 12,
+                start_minute: 0,
+                end_hour: 12,
+                end_minute: 30,
+              },
+            ],
+          },
+        ],
+      ),
+      { calendar },
+    )
+    main()
+
+    setupGasGlobals(createEmptySuccessResponses(), { calendar })
+    const result = main()
+
+    expect(result.days).toEqual([])
+    expect(calendar.events[0]?.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(result.changes).toEqual({
+      added: [],
+      updated: [],
+      deleted: [
+        {
+          id: 1101,
+          date: "2026-04-20",
+          position: "ホール",
+          startTime: { hour: 9, minute: 0 },
+          endTime: { hour: 17, minute: 0 },
+          restTimes: [
+            {
+              startTime: { hour: 12, minute: 0 },
+              endTime: { hour: 12, minute: 30 },
+            },
+          ],
+        },
+      ],
+    })
+  })
+
+  it("D12: off が true の勤務は days から除外し既存予定を削除して changes.deleted に1件返す", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-04-15T12:00:00+09:00"))
+    const calendar = createFakeCalendar()
+
+    setupGasGlobals(
+      createShiftResponses(
+        [{ id: 1, name: "ホール" }],
+        [
+          {
+            id: 1201,
+            date: "2026-04-20",
+            attending_genre_id: 1,
+            start_hour: 10,
+            start_minute: 0,
+            end_hour: 18,
+            end_minute: 0,
+            rest_times: [],
+            off: false,
+          },
+        ],
+      ),
+      { calendar },
+    )
+    main()
+
+    setupGasGlobals(
+      createShiftResponses(
+        [{ id: 1, name: "ホール" }],
+        [
+          {
+            id: 1201,
+            date: "2026-04-20",
+            attending_genre_id: 1,
+            start_hour: 10,
+            start_minute: 0,
+            end_hour: 18,
+            end_minute: 0,
+            rest_times: [],
+            off: true,
+          },
+        ],
+      ),
+      { calendar },
+    )
+    const result = main()
+
+    expect(result.days).toEqual([])
+    expect(calendar.events[0]?.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(result.changes).toEqual({
+      added: [],
+      updated: [],
+      deleted: [
+        {
+          id: 1201,
+          date: "2026-04-20",
+          position: "ホール",
+          startTime: { hour: 10, minute: 0 },
+          endTime: { hour: 18, minute: 0 },
+          restTimes: [],
+        },
+      ],
+    })
+  })
+
+  it("D13: deleted_at が非 null（空文字含む）は除外して削除・deleted 報告し、null かつ off が false なら残す", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-04-15T12:00:00+09:00"))
+    const calendar = createFakeCalendar()
+    const genres = [{ id: 1, name: "ホール" }]
+
+    setupGasGlobals(
+      createShiftResponses(genres, [
+        {
+          id: 1301,
+          date: "2026-04-20",
+          attending_genre_id: 1,
+          start_hour: 9,
+          start_minute: 0,
+          end_hour: 13,
+          end_minute: 0,
+          rest_times: [],
+        },
+        {
+          id: 1302,
+          date: "2026-04-20",
+          attending_genre_id: 1,
+          start_hour: 14,
+          start_minute: 0,
+          end_hour: 18,
+          end_minute: 0,
+          rest_times: [],
+        },
+        {
+          id: 1303,
+          date: "2026-04-21",
+          attending_genre_id: 1,
+          start_hour: 10,
+          start_minute: 0,
+          end_hour: 15,
+          end_minute: 0,
+          rest_times: [],
+        },
+      ]),
+      { calendar },
+    )
+    main()
+
+    setupGasGlobals(
+      createShiftResponses(genres, [
+        {
+          id: 1301,
+          date: "2026-04-20",
+          attending_genre_id: 1,
+          start_hour: 9,
+          start_minute: 0,
+          end_hour: 13,
+          end_minute: 0,
+          rest_times: [],
+          deleted_at: "2026-04-15T10:00:00+09:00",
+        },
+        {
+          id: 1302,
+          date: "2026-04-20",
+          attending_genre_id: 1,
+          start_hour: 14,
+          start_minute: 0,
+          end_hour: 18,
+          end_minute: 0,
+          rest_times: [],
+          deleted_at: "",
+        },
+        {
+          id: 1303,
+          date: "2026-04-21",
+          attending_genre_id: 1,
+          start_hour: 10,
+          start_minute: 0,
+          end_hour: 15,
+          end_minute: 0,
+          rest_times: [],
+          deleted_at: null,
+          off: false,
+        },
+      ]),
+      { calendar },
+    )
+    const result = main()
+
+    expect(result.days).toEqual([
+      {
+        date: "2026-04-21",
+        schedules: [
+          {
+            id: 1303,
+            position: "ホール",
+            startTime: { hour: 10, minute: 0 },
+            endTime: { hour: 15, minute: 0 },
+            restTimes: [],
+          },
+        ],
+      },
+    ])
+    expect(calendar.events[0]?.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(calendar.events[1]?.deleteEvent).toHaveBeenCalledTimes(1)
+    expect(calendar.events[2]?.deleteEvent).not.toHaveBeenCalled()
+    expect(result.changes.added).toEqual([])
+    expect(result.changes.updated).toEqual([])
+    expect(
+      result.changes.deleted.slice().sort((a, b) => a.id - b.id),
+    ).toEqual([
+      {
+        id: 1301,
+        date: "2026-04-20",
+        position: "ホール",
+        startTime: { hour: 9, minute: 0 },
+        endTime: { hour: 13, minute: 0 },
+        restTimes: [],
+      },
+      {
+        id: 1302,
+        date: "2026-04-20",
+        position: "ホール",
+        startTime: { hour: 14, minute: 0 },
+        endTime: { hour: 18, minute: 0 },
+        restTimes: [],
+      },
+    ])
+  })
+
+  it.each([
+    {
+      label: "月末直前 (2026-03-31T14:59:59Z)",
+      nowIso: "2026-03-31T14:59:59Z",
+      advanceToIso: "2026-03-31T15:00:00Z",
+      startDate: "2026-03-01",
+      today: "2026-03-31",
+      endDate: "2026-04-30",
+      eventsStartUtc: "2026-02-28T15:00:00Z",
+      eventsEndUtc: "2026-05-01T15:00:00Z",
+    },
+    {
+      label: "月替わり直後 (2026-03-31T15:00:00Z)",
+      nowIso: "2026-03-31T15:00:00Z",
+      advanceToIso: "2026-03-31T15:00:05Z",
+      startDate: "2026-04-01",
+      today: "2026-04-01",
+      endDate: "2026-05-31",
+      eventsStartUtc: "2026-03-31T15:00:00Z",
+      eventsEndUtc: "2026-06-01T15:00:00Z",
+    },
+    {
+      label: "年越し直前 (2026-12-31T14:59:59Z)",
+      nowIso: "2026-12-31T14:59:59Z",
+      advanceToIso: "2026-12-31T15:00:00Z",
+      startDate: "2026-12-01",
+      today: "2026-12-31",
+      endDate: "2027-01-31",
+      eventsStartUtc: "2026-11-30T15:00:00Z",
+      eventsEndUtc: "2027-02-01T15:00:00Z",
+    },
+    {
+      label: "年越し直後 (2026-12-31T15:00:00Z)",
+      nowIso: "2026-12-31T15:00:00Z",
+      advanceToIso: "2026-12-31T15:00:05Z",
+      startDate: "2027-01-01",
+      today: "2027-01-01",
+      endDate: "2027-02-28",
+      eventsStartUtc: "2026-12-31T15:00:00Z",
+      eventsEndUtc: "2027-03-01T15:00:00Z",
+    },
+  ])(
+    "D18: $label で通信中に時刻が進んでも同じ now から当月初日・今日・翌月末日を算出する",
+    ({
+      nowIso,
+      advanceToIso,
+      startDate,
+      today,
+      endDate,
+      eventsStartUtc,
+      eventsEndUtc,
+    }) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date(nowIso))
+
+      const calendar = createFakeCalendar()
+      const { fetch } = setupGasGlobals(
+        createShiftResponses(
+          [],
+          [
+            {
+              id: 1801,
+              date: today,
+              start_hour: 9,
+              start_minute: 0,
+              end_hour: 17,
+              end_minute: 0,
+              rest_times: [],
+            },
+            {
+              id: 1802,
+              date: endDate,
+              start_hour: 9,
+              start_minute: 0,
+              end_hour: 17,
+              end_minute: 0,
+              rest_times: [],
+            },
+          ],
+        ),
+        {
+          calendar,
+          onFetch: (callIndex) => {
+            if (callIndex === 0) {
+              vi.setSystemTime(new Date(advanceToIso))
+            }
+          },
+        },
+      )
+
+      const result = main()
+
+      expect(fetch.mock.calls[3]?.[0]).toBe(
+        `https://dummy-org.enterprise.rakushifu.com/ajax/staff/v2/schedules/confirmed/me?start_date=${startDate}&end_date=${endDate}`,
+      )
+      const getEventsCall = calendar.getEvents.mock.calls[0]
+      expect(getEventsCall?.[0]?.getTime()).toBe(Date.parse(eventsStartUtc))
+      expect(getEventsCall?.[1]?.getTime()).toBe(Date.parse(eventsEndUtc))
+      expect(
+        result.changes.added.map((s) => s.id).sort((a, b) => a - b),
+      ).toEqual([1801, 1802])
+    },
+  )
+
+  it("D27: main 成功は全確定分を days に同期差分を changes に返し JSON 往復で値と型を保持する", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-04-15T12:00:00+09:00"))
+    const calendar = createFakeCalendar()
+    const genres = [
+      { id: 1, name: "ホール" },
+      { id: 2, name: "キッチン" },
+    ]
+
+    setupGasGlobals(
+      createShiftResponses(genres, [
+        {
+          id: 2701,
+          date: "2026-04-20",
+          attending_genre_id: 1,
+          start_hour: 9,
+          start_minute: 0,
+          end_hour: 17,
+          end_minute: 0,
+          rest_times: [],
+        },
+        {
+          id: 2702,
+          date: "2026-04-21",
+          attending_genre_id: 2,
+          start_hour: 10,
+          start_minute: 0,
+          end_hour: 15,
+          end_minute: 0,
+          rest_times: [],
+        },
+      ]),
+      { calendar },
+    )
+    main()
+
+    setupGasGlobals(
+      createShiftResponses(genres, [
+        {
+          id: 2700,
+          date: "2026-04-05",
+          attending_genre_id: 1,
+          start_hour: 9,
+          start_minute: 0,
+          end_hour: 13,
+          end_minute: 0,
+          rest_times: [],
+        },
+        {
+          id: 2701,
+          date: "2026-04-20",
+          attending_genre_id: 1,
+          start_hour: 9,
+          start_minute: 0,
+          end_hour: 18,
+          end_minute: 0,
+          rest_times: [],
+        },
+        {
+          id: 2703,
+          date: "2026-04-25",
+          attending_genre_id: null,
+          start_hour: 11,
+          start_minute: 0,
+          end_hour: 16,
+          end_minute: 0,
+          rest_times: [],
+        },
+      ]),
+      { calendar },
+    )
+
+    const result = main()
+
+    expect(result.days.map((d) => d.date)).toEqual([
+      "2026-04-05",
+      "2026-04-20",
+      "2026-04-25",
+    ])
+    expect(result.changes.added.map((s) => s.id)).toEqual([2703])
+    expect(result.changes.updated).toEqual([
+      {
+        before: {
+          id: 2701,
+          date: "2026-04-20",
+          position: "ホール",
+          startTime: { hour: 9, minute: 0 },
+          endTime: { hour: 17, minute: 0 },
+          restTimes: [],
+        },
+        after: {
+          id: 2701,
+          date: "2026-04-20",
+          position: "ホール",
+          startTime: { hour: 9, minute: 0 },
+          endTime: { hour: 18, minute: 0 },
+          restTimes: [],
+        },
+        changedFields: ["endTime"],
+      },
+    ])
+    expect(result.changes.deleted.map((s) => s.id)).toEqual([2702])
+    assertJsonSafe(result)
+    expect(JSON.parse(JSON.stringify(result))).toStrictEqual(result)
+  })
+
+  it("D28: tryLock が false のとき例外を送出し設定取得・通信・カレンダー操作・ロック解放を行わない", () => {
+    const {
+      tryLock,
+      releaseLock,
+      createHtmlOutputFromFile,
+      fetch,
+      getDefaultCalendar,
+      getCalendarById,
+    } = setupGasGlobals(createEmptySuccessResponses(), {
+      tryLockResult: false,
+    })
+
+    expect(() => main()).toThrow()
+    expect(tryLock).toHaveBeenCalledWith(1000)
+    expect(createHtmlOutputFromFile).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(getDefaultCalendar).not.toHaveBeenCalled()
+    expect(getCalendarById).not.toHaveBeenCalled()
+    expect(releaseLock).not.toHaveBeenCalled()
+  })
+
+  it.each<{
+    label: string
+    settingsText?: string
+    responses: () => ReturnType<typeof createResponse>[]
+  }>([
+    {
+      label: "設定不正",
+      settingsText: "{broken-settings-json",
+      responses: () => createEmptySuccessResponses(),
+    },
+    {
+      label: "認証失敗（段階1が 401）",
+      responses: () => [createResponse(401)],
+    },
+    {
+      label: "認証失敗（段階2がサインイン画面へリダイレクト）",
+      responses: () => [
+        createResponse(201),
+        createResponse(302, { headers: { Location: "/users/sign_in" } }),
+      ],
+    },
+    {
+      label: "企業取得失敗（500）",
+      responses: () => [
+        createResponse(201),
+        createResponse(302, { headers: { Location: "/home" } }),
+        createResponse(500),
+      ],
+    },
+    {
+      label: "勤務取得失敗（500）",
+      responses: () => [
+        createResponse(201),
+        createResponse(302, { headers: { Location: "/home" } }),
+        createResponse(200, { body: EMPTY_COMPANY_JSON }),
+        createResponse(500),
+      ],
+    },
+    {
+      label: "JSON 解析失敗（企業応答）",
+      responses: () => [
+        createResponse(201),
+        createResponse(302, { headers: { Location: "/home" } }),
+        createResponse(200, { body: "{invalid" }),
+      ],
+    },
+    {
+      label: "JSON 解析失敗（勤務応答）",
+      responses: () => [
+        createResponse(201),
+        createResponse(302, { headers: { Location: "/home" } }),
+        createResponse(200, { body: EMPTY_COMPANY_JSON }),
+        createResponse(200, { body: "not-json" }),
+      ],
+    },
+  ])(
+    "D29: $label のとき例外を伝播しロック解放し CalendarApp に触れず既存予定も削除しない",
+    ({ settingsText, responses }) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date("2026-04-15T12:00:00+09:00"))
+      const existing = createFakeEvent({
+        title: "シフト",
+        start: new Date("2026-04-20T09:00:00+09:00"),
+        end: new Date("2026-04-20T17:00:00+09:00"),
+        tags: {
+          managedBy: "rakusifu-gcalendar",
+          shiftId: "2901",
+          shiftDate: "2026-04-20",
+          fingerprint: "fp",
+        },
+      })
+      const env = setupGasGlobals(
+        responses(),
+        settingsText !== undefined
+          ? { settingsText, calendar: createFakeCalendar([existing]) }
+          : { calendar: createFakeCalendar([existing]) },
+      )
+
+      expect(() => main()).toThrow()
+      expect(env.releaseLock).toHaveBeenCalledTimes(1)
+      expect(env.getDefaultCalendar).not.toHaveBeenCalled()
+      expect(env.getCalendarById).not.toHaveBeenCalled()
+      expect(existing.deleteEvent).not.toHaveBeenCalled()
+    },
+  )
+
+  it("D30: 指定カレンダーなしまたは同期 API が例外のとき main は例外を伝播しロック解放して成功結果を返さない", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-04-15T12:00:00+09:00"))
+
+    const missingCalEnv = setupGasGlobals(createEmptySuccessResponses(), {
+      settingsText: JSON.stringify({
+        rakushifu: {
+          employeeCode: "dummy-e",
+          password: "dummy-p",
+          enterpriseCode: "dummy-org",
+        },
+        calendar: { calendarId: "missing@example.com" },
+      }),
+      calendarsById: { "missing@example.com": null },
+    })
+    let returnedOnMissing = false
+    expect(() => {
+      main()
+      returnedOnMissing = true
+    }).toThrow()
+    expect(returnedOnMissing).toBe(false)
+    expect(missingCalEnv.releaseLock).toHaveBeenCalledTimes(1)
+
+    const apiErrEnv = setupGasGlobals(
+      createShiftResponses(
+        [],
+        [
+          {
+            id: 3001,
+            date: "2026-04-20",
+            start_hour: 9,
+            start_minute: 0,
+            end_hour: 17,
+            end_minute: 0,
+            rest_times: [],
+          },
+        ],
+      ),
+      {
+        calendar: createFakeCalendar([], { createEventThrows: true }),
+      },
+    )
+    let returnedOnApiErr = false
+    expect(() => {
+      main()
+      returnedOnApiErr = true
+    }).toThrow()
+    expect(returnedOnApiErr).toBe(false)
+    expect(apiErrEnv.releaseLock).toHaveBeenCalledTimes(1)
   })
 })

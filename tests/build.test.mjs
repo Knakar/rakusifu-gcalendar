@@ -368,6 +368,247 @@ describe("dist/main.js bundle", () => {
     expect(createdEvents[1].tags.get("fingerprint")).toBeTruthy()
   })
 
+  it("D31: 標準組み込みと4サービスだけの VM で App() が完走し5タグを保存し再実行しても重複しない", () => {
+    const tokyoNow = new Date(Date.now() + 9 * 60 * 60 * 1000)
+    const fmtTokyoDate = (d) =>
+      `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`
+    const shiftDate1 = fmtTokyoDate(tokyoNow)
+    const shiftDate2 = fmtTokyoDate(
+      new Date(tokyoNow.getTime() + 24 * 60 * 60 * 1000),
+    )
+
+    const settingsJson = JSON.stringify({
+      rakushifu: {
+        employeeCode: "dummy-e",
+        password: "dummy-p",
+        enterpriseCode: "dummy-org",
+      },
+      calendar: {
+        title: "シフト",
+        color: "BLUE",
+        reminders: [{ method: "popup", minutes: 15 }],
+      },
+    })
+
+    const makeResponses = () => [
+      {
+        getResponseCode: () => 201,
+        getAllHeaders: () => ({
+          "Set-Cookie": "shared=token%3D1; Domain=.rakushifu.com; Path=/",
+        }),
+        getContentText: () => "",
+      },
+      {
+        getResponseCode: () => 302,
+        getAllHeaders: () => ({
+          Location: "/staff",
+          "Set-Cookie": "_Rakushifu_session=fake; Path=/",
+        }),
+        getContentText: () => "",
+      },
+      {
+        getResponseCode: () => 200,
+        getAllHeaders: () => ({}),
+        getContentText: () =>
+          JSON.stringify({
+            genres: [{ id: 10, name: "ホール" }],
+          }),
+      },
+      {
+        getResponseCode: () => 200,
+        getAllHeaders: () => ({}),
+        getContentText: () =>
+          JSON.stringify({
+            user_submit_terms: [
+              {
+                schedules: [
+                  {
+                    id: 9101,
+                    date: shiftDate1,
+                    attending_genre_id: 10,
+                    start_hour: 9,
+                    start_minute: 0,
+                    end_hour: 17,
+                    end_minute: 0,
+                    rest_times: [
+                      {
+                        start_hour: 12,
+                        start_minute: 0,
+                        end_hour: 12,
+                        end_minute: 30,
+                      },
+                    ],
+                  },
+                  {
+                    id: 9102,
+                    date: shiftDate2,
+                    attending_genre_id: null,
+                    start_hour: 22,
+                    start_minute: 0,
+                    end_hour: 26,
+                    end_minute: 0,
+                    rest_times: [],
+                  },
+                ],
+              },
+            ],
+          }),
+      },
+    ]
+
+    const responses = [...makeResponses(), ...makeResponses()]
+    const calls = []
+    const createdEvents = []
+    let createEventCalls = 0
+    const lockCalls = []
+    let releaseCount = 0
+
+    const fakeCalendar = {
+      getEvents: (start, end) =>
+        createdEvents.filter(
+          (event) =>
+            !event.deleted &&
+            event.end.getTime() > start.getTime() &&
+            event.start.getTime() < end.getTime(),
+        ),
+      createEvent: (title, start, end, options) => {
+        createEventCalls += 1
+        const tags = new Map()
+        const event = {
+          title,
+          start,
+          end,
+          description: options?.description ?? "",
+          color: null,
+          deleted: false,
+          tags,
+          getTag: (key) => tags.get(key) ?? null,
+          setTag: (key, value) => {
+            tags.set(key, value)
+            return event
+          },
+          setTime: (s, e) => {
+            event.start = s
+            event.end = e
+            return event
+          },
+          setTitle: (t) => {
+            event.title = t
+            return event
+          },
+          setDescription: (d) => {
+            event.description = d
+            return event
+          },
+          setColor: (c) => {
+            event.color = c
+            return event
+          },
+          removeAllReminders: () => event,
+          resetRemindersToDefault: () => event,
+          addPopupReminder: () => event,
+          addEmailReminder: () => event,
+          deleteEvent: () => {
+            event.deleted = true
+          },
+        }
+        createdEvents.push(event)
+        return event
+      },
+    }
+
+    const context = vm.createContext({
+      LockService: {
+        getScriptLock: () => ({
+          tryLock: (timeoutMs) => {
+            lockCalls.push(timeoutMs)
+            return true
+          },
+          releaseLock: () => {
+            releaseCount += 1
+          },
+        }),
+      },
+      HtmlService: {
+        createHtmlOutputFromFile: (filename) => {
+          expect(filename).toBe("settings")
+          return { getContent: () => settingsJson }
+        },
+      },
+      UrlFetchApp: {
+        fetch: (url, options) => {
+          const index = calls.length
+          calls.push({ url, options })
+          const response = responses[index]
+          if (response === undefined) {
+            throw new Error(`Unexpected UrlFetchApp.fetch call #${index + 1}`)
+          }
+          return response
+        },
+      },
+      CalendarApp: {
+        getDefaultCalendar: () => fakeCalendar,
+        getCalendarById: () => null,
+        EventColor: EVENT_COLOR,
+      },
+    })
+
+    expect(vm.runInContext("typeof URL", context)).toBe("undefined")
+    expect(vm.runInContext("typeof URLSearchParams", context)).toBe("undefined")
+    expect(vm.runInContext("typeof module", context)).toBe("undefined")
+    expect(vm.runInContext("typeof require", context)).toBe("undefined")
+
+    vm.runInContext(builtCode, context)
+    expect(typeof context.App).toBe("function")
+
+    vm.runInContext("App()", context)
+
+    expect(lockCalls).toEqual([1000])
+    expect(releaseCount).toBe(1)
+    expect(calls).toHaveLength(4)
+    expect(createEventCalls).toBe(2)
+    expect(createdEvents).toHaveLength(2)
+
+    expect(createdEvents[0].tags.get("managedBy")).toBe("rakusifu-gcalendar")
+    expect(createdEvents[0].tags.get("shiftId")).toBe("9101")
+    expect(createdEvents[0].tags.get("shiftDate")).toBe(shiftDate1)
+    expect(createdEvents[0].tags.get("fingerprint")).toBeTruthy()
+    expect(JSON.parse(createdEvents[0].tags.get("shiftSnapshot"))).toEqual({
+      id: 9101,
+      date: shiftDate1,
+      position: "ホール",
+      startTime: { hour: 9, minute: 0 },
+      endTime: { hour: 17, minute: 0 },
+      restTimes: [
+        {
+          startTime: { hour: 12, minute: 0 },
+          endTime: { hour: 12, minute: 30 },
+        },
+      ],
+    })
+
+    expect(createdEvents[1].tags.get("managedBy")).toBe("rakusifu-gcalendar")
+    expect(createdEvents[1].tags.get("shiftId")).toBe("9102")
+    expect(createdEvents[1].tags.get("shiftDate")).toBe(shiftDate2)
+    expect(createdEvents[1].tags.get("fingerprint")).toBeTruthy()
+    expect(JSON.parse(createdEvents[1].tags.get("shiftSnapshot"))).toEqual({
+      id: 9102,
+      date: shiftDate2,
+      position: null,
+      startTime: { hour: 22, minute: 0 },
+      endTime: { hour: 26, minute: 0 },
+      restTimes: [],
+    })
+
+    vm.runInContext("App()", context)
+
+    expect(lockCalls).toEqual([1000, 1000])
+    expect(releaseCount).toBe(2)
+    expect(calls).toHaveLength(8)
+    expect(createEventCalls).toBe(2)
+    expect(createdEvents.filter((e) => !e.deleted)).toHaveLength(2)
+  })
+
   it("dist/settings.html が未作成のとき settings.example.html から生成し、既存ファイルは上書きしない", () => {
     const workDir = mkdtempSync(join(tmpdir(), "rakusifu-build-"))
     try {
