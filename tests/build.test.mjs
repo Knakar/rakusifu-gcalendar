@@ -609,6 +609,198 @@ describe("dist/main.js bundle", () => {
     expect(createdEvents.filter((e) => !e.deleted)).toHaveLength(2)
   })
 
+  it("Q02: GAS V8 互換の dist/main.js で同日更新と別日移動（旧日削除・新日作成）が完走する", () => {
+    const tokyoNow = new Date(Date.now() + 9 * 60 * 60 * 1000)
+    const fmtTokyoDate = (d) =>
+      `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`
+    const shiftDate1 = fmtTokyoDate(tokyoNow)
+    const shiftDate2 = fmtTokyoDate(
+      new Date(tokyoNow.getTime() + 24 * 60 * 60 * 1000),
+    )
+
+    const settingsJson = JSON.stringify({
+      rakushifu: {
+        employeeCode: "dummy-e",
+        password: "dummy-p",
+        enterpriseCode: "dummy-org",
+      },
+    })
+
+    const makeRunResponses = (schedules) => [
+      {
+        getResponseCode: () => 201,
+        getAllHeaders: () => ({
+          "Set-Cookie": "shared=token%3D1; Domain=.rakushifu.com; Path=/",
+        }),
+        getContentText: () => "",
+      },
+      {
+        getResponseCode: () => 302,
+        getAllHeaders: () => ({
+          Location: "/staff",
+          "Set-Cookie": "_Rakushifu_session=fake; Path=/",
+        }),
+        getContentText: () => "",
+      },
+      {
+        getResponseCode: () => 200,
+        getAllHeaders: () => ({}),
+        getContentText: () => JSON.stringify({ genres: [{ id: 10, name: "ホール" }] }),
+      },
+      {
+        getResponseCode: () => 200,
+        getAllHeaders: () => ({}),
+        getContentText: () =>
+          JSON.stringify({ user_submit_terms: [{ schedules }] }),
+      },
+    ]
+
+    const responses = [
+      ...makeRunResponses([
+        {
+          id: 9201,
+          date: shiftDate1,
+          attending_genre_id: 10,
+          start_hour: 9,
+          start_minute: 0,
+          end_hour: 17,
+          end_minute: 0,
+          rest_times: [],
+        },
+        {
+          id: 9202,
+          date: shiftDate1,
+          attending_genre_id: 10,
+          start_hour: 10,
+          start_minute: 0,
+          end_hour: 14,
+          end_minute: 0,
+          rest_times: [],
+        },
+      ]),
+      ...makeRunResponses([
+        {
+          id: 9201,
+          date: shiftDate2,
+          attending_genre_id: 10,
+          start_hour: 9,
+          start_minute: 0,
+          end_hour: 17,
+          end_minute: 0,
+          rest_times: [],
+        },
+        {
+          id: 9202,
+          date: shiftDate1,
+          attending_genre_id: 10,
+          start_hour: 10,
+          start_minute: 0,
+          end_hour: 15,
+          end_minute: 0,
+          rest_times: [],
+        },
+      ]),
+    ]
+
+    let fetchIndex = 0
+    const createdEvents = []
+    let releaseCount = 0
+
+    const fakeCalendar = {
+      getEvents: (start, end) =>
+        createdEvents.filter(
+          (event) =>
+            !event.deleted &&
+            event.end.getTime() > start.getTime() &&
+            event.start.getTime() < end.getTime(),
+        ),
+      createEvent: (title, start, end, options) => {
+        const tags = new Map()
+        const event = {
+          title,
+          start,
+          end,
+          description: options?.description ?? "",
+          deleted: false,
+          setTimeCalls: 0,
+          tags,
+          getTag: (key) => tags.get(key) ?? null,
+          setTag: (key, value) => {
+            tags.set(key, value)
+            return event
+          },
+          setTime: (s, e) => {
+            event.setTimeCalls += 1
+            event.start = s
+            event.end = e
+            return event
+          },
+          setTitle: (t) => {
+            event.title = t
+            return event
+          },
+          setDescription: (d) => {
+            event.description = d
+            return event
+          },
+          setColor: () => event,
+          removeAllReminders: () => event,
+          resetRemindersToDefault: () => event,
+          addPopupReminder: () => event,
+          addEmailReminder: () => event,
+          deleteEvent: () => {
+            event.deleted = true
+          },
+        }
+        createdEvents.push(event)
+        return event
+      },
+    }
+
+    const context = vm.createContext({
+      LockService: {
+        getScriptLock: () => ({
+          tryLock: () => true,
+          releaseLock: () => {
+            releaseCount += 1
+          },
+        }),
+      },
+      HtmlService: {
+        createHtmlOutputFromFile: () => ({ getContent: () => settingsJson }),
+      },
+      UrlFetchApp: {
+        fetch: () => {
+          const response = responses[fetchIndex]
+          fetchIndex += 1
+          if (response === undefined) {
+            throw new Error(`Unexpected UrlFetchApp.fetch call #${fetchIndex}`)
+          }
+          return response
+        },
+      },
+      CalendarApp: {
+        getDefaultCalendar: () => fakeCalendar,
+        getCalendarById: () => null,
+        EventColor: EVENT_COLOR,
+      },
+    })
+
+    vm.runInContext(builtCode, context)
+    vm.runInContext("App()", context)
+    vm.runInContext("App()", context)
+
+    expect(releaseCount).toBe(2)
+    expect(createdEvents).toHaveLength(3)
+    expect(createdEvents[0].deleted).toBe(true)
+    expect(createdEvents[0].setTimeCalls).toBe(0)
+    expect(createdEvents[1].deleted).toBe(false)
+    expect(createdEvents[1].setTimeCalls).toBe(1)
+    expect(createdEvents[2].deleted).toBe(false)
+    expect(createdEvents[2].tags.get("shiftId")).toBe("9201")
+    expect(createdEvents[2].tags.get("shiftDate")).toBe(shiftDate2)
+  })
+
   it("dist/settings.html が未作成のとき settings.example.html から生成し、既存ファイルは上書きしない", () => {
     const workDir = mkdtempSync(join(tmpdir(), "rakusifu-build-"))
     try {

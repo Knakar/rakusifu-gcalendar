@@ -1,7 +1,7 @@
 import type { WorkSchedule } from "./index"
 
 export type ShiftSnapshot = WorkSchedule & { date: string }
-export type ChangedField = "date" | "startTime" | "endTime" | "position" | "restTimes"
+export type ChangedField = "startTime" | "endTime" | "position" | "restTimes"
 export type ShiftChanges = {
   added: ShiftSnapshot[]
   updated: { before: ShiftSnapshot; after: ShiftSnapshot; changedFields: ChangedField[] }[]
@@ -12,24 +12,28 @@ function sameTime(a: WorkSchedule["startTime"], b: WorkSchedule["startTime"]): b
   return a.hour === b.hour && a.minute === b.minute
 }
 
+export function shiftKey(id: number, date: string): string {
+  return `${id}:${date}`
+}
+
 export function detectShiftChanges(
   previous: ShiftSnapshot[], current: ShiftSnapshot[], today: string, endDate: string,
 ): ShiftChanges {
-  const previousById = new Map(previous.map(shift => [shift.id, shift]))
+  const previousByKey = new Map(previous.map(shift => [shiftKey(shift.id, shift.date), shift]))
   const changes: ShiftChanges = { added: [], updated: [], deleted: [] }
   const inRange = (date: string) => today <= date && date <= endDate
 
   for (const after of current) {
-    const before = previousById.get(after.id)
-    previousById.delete(after.id)
+    if (!inRange(after.date)) continue
+    const key = shiftKey(after.id, after.date)
+    const before = previousByKey.get(key)
+    previousByKey.delete(key)
     if (!before) {
-      if (inRange(after.date)) changes.added.push(after)
+      changes.added.push(after)
       continue
     }
-    if (!inRange(before.date) && !inRange(after.date)) continue
 
     const changedFields: ChangedField[] = []
-    if (before.date !== after.date) changedFields.push("date")
     if (!sameTime(before.startTime, after.startTime)) changedFields.push("startTime")
     if (!sameTime(before.endTime, after.endTime)) changedFields.push("endTime")
     if (before.position !== after.position) changedFields.push("position")
@@ -40,7 +44,7 @@ export function detectShiftChanges(
     if (changedFields.length) changes.updated.push({ before, after, changedFields })
   }
 
-  for (const before of previousById.values()) {
+  for (const before of previousByKey.values()) {
     if (inRange(before.date)) changes.deleted.push(before)
   }
   return changes
